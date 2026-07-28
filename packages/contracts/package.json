@@ -1,0 +1,28 @@
+{
+    "name": "@chesscrow/contracts",
+    "version": "0.1.0",
+    "private": true,
+    "description": "ChessCrow on-chain protocol (TON / Tolk)",
+    "license": "MIT",
+    "scripts": {
+        "build": "blueprint build --all",
+        "test": "jest --verbose",
+        "test:watch": "jest --watch",
+        "blueprint": "blueprint"
+    },
+    "devDependencies": {
+        "@ton/blueprint": "^0.45.0",
+        "@ton/core": "^0.63.1",
+        "@ton/crypto": "^3.3.0",
+        "@ton/sandbox": "^0.44.0",
+        "@ton/test-utils": "^0.12.0",
+        "@ton/tolk-js": "^1.4.2",
+        "@ton/ton": "^16.3.0",
+        "@types/jest": "^30.0.0",
+        "@types/node": "^26.1.2",
+        "jest": "^30.4.2",
+        "ts-jest": "^29.4.12",
+        "ts-node": "^10.9.2",
+        "typescript": "^5.9.3"
+    }
+}
