@@ -1,0 +1,79 @@
+/**
+ * Every rejection this service can produce, as a code the web app can branch on.
+ *
+ * The reasons are deliberately specific: "you are 40 points below the rating floor of this
+ * pool" is something a player can act on, "forbidden" is not. The wording of the message is
+ * for humans, the code is the contract.
+ */
+export const ErrorCode = {
+    BAD_REQUEST: 'BAD_REQUEST',
+    NOT_FOUND: 'NOT_FOUND',
+    INTERNAL: 'INTERNAL',
+    TOO_MANY_REQUESTS: 'TOO_MANY_REQUESTS',
+
+    // OAuth flow
+    UNKNOWN_STATE: 'UNKNOWN_STATE',
+    OAUTH_DENIED: 'OAUTH_DENIED',
+    OAUTH_FAILED: 'OAUTH_FAILED',
+
+    // account binding
+    NOT_LINKED: 'NOT_LINKED',
+
+    // the account itself
+    ACCOUNT_CLOSED: 'ACCOUNT_CLOSED',
+    TOS_VIOLATION: 'TOS_VIOLATION',
+    NO_RATING_FOR_PERF: 'NO_RATING_FOR_PERF',
+    PROVISIONAL_RATING: 'PROVISIONAL_RATING',
+    RATING_BELOW_MIN: 'RATING_BELOW_MIN',
+    RATING_ABOVE_MAX: 'RATING_ABOVE_MAX',
+    RATING_DROP_TOO_LARGE: 'RATING_DROP_TOO_LARGE',
+
+    // the pool
+    POOL_NOT_FOUND: 'POOL_NOT_FOUND',
+    POOL_NOT_IN_REGISTRATION: 'POOL_NOT_IN_REGISTRATION',
+    REGISTRATION_CLOSED: 'REGISTRATION_CLOSED',
+    POOL_FULL: 'POOL_FULL',
+    NOT_WHITELISTED: 'NOT_WHITELISTED',
+    ALREADY_JOINED: 'ALREADY_JOINED',
+    LICHESS_ID_TAKEN: 'LICHESS_ID_TAKEN',
+    WRONG_ORACLE: 'WRONG_ORACLE',
+
+    // upstream
+    LICHESS_UNAVAILABLE: 'LICHESS_UNAVAILABLE',
+    LICHESS_RATE_LIMITED: 'LICHESS_RATE_LIMITED',
+    CHAIN_UNAVAILABLE: 'CHAIN_UNAVAILABLE',
+} as const;
+
+export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
+
+export class OracleError extends Error {
+    constructor(
+        readonly code: ErrorCode,
+        readonly status: number,
+        message: string,
+        readonly details?: Record<string, unknown>,
+    ) {
+        super(message);
+        this.name = 'OracleError';
+    }
+
+    static badRequest(message: string, details?: Record<string, unknown>) {
+        return new OracleError(ErrorCode.BAD_REQUEST, 400, message, details);
+    }
+
+    static rejected(code: ErrorCode, message: string, details?: Record<string, unknown>) {
+        return new OracleError(code, 409, message, details);
+    }
+
+    static notFound(code: ErrorCode, message: string, details?: Record<string, unknown>) {
+        return new OracleError(code, 404, message, details);
+    }
+
+    static upstream(code: ErrorCode, message: string, details?: Record<string, unknown>) {
+        return new OracleError(code, 502, message, details);
+    }
+
+    toJSON() {
+        return { error: this.code, message: this.message, ...(this.details ? { details: this.details } : {}) };
+    }
+}

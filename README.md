@@ -60,6 +60,9 @@ packages/oracle/      сервис-оракул: Lichess OAuth, сбор пар�
 packages/web/         интерфейс на TON Connect
 ```
 
+Репозиторий — один npm-workspace: зависимости ставятся из корня, иначе пакеты
+получат разные копии `@ton/core` и обёртки перестанут узнавать чужие адреса.
+
 ## Стек
 
 | Слой | Технология |
@@ -72,14 +75,29 @@ packages/web/         интерфейс на TON Connect
 ## Быстрый старт
 
 ```bash
-cd packages/contracts
-npm install
-npm run build
-npx jest
+npm install                  # из корня: это npm-workspace
+npm run test:contracts       # 99 тестов на контракты
+npm run test:oracle          # 99 тестов на оракул, без сети
 ```
 
-Тесты запускаются **только из `packages/contracts`** — из корня репозитория
-Blueprint неверно резолвит пути.
+Сборка контрактов и любые команды Blueprint запускаются **только из
+`packages/contracts`** — из корня Blueprint неверно резолвит пути:
+
+```bash
+cd packages/contracts && npm run build
+```
+
+### Оракул
+
+```bash
+cp packages/oracle/.env.example packages/oracle/.env   # заполнить ORACLE_MNEMONIC
+npm run oracle
+```
+
+Мнемоник должен быть тот же, что был отдан `deployPoolFactory`: пул проверяет
+подпись разрешения на вход ключом, снятым при создании. `GET /health` печатает
+публичный ключ — им и сверяются. Подробности API — в
+[`packages/oracle/README.md`](packages/oracle/README.md).
 
 ### Развёртывание в testnet
 
@@ -100,9 +118,9 @@ npx blueprint run deployPoolFactory --testnet  # фабрика пулов
 |---|---|---|
 | 0 | Каркас, спецификация, тестовый Jetton | готово |
 | 1 | `ChallengePool` и `PoolFactory`: создание, взносы, отмена | готово |
-| 2 | Счёт, карантин, выплаты | следующий |
-| 3 | Lichess OAuth и связка аккаунтов | ожидает |
-| 4 | Сбор партий и расчёт очков | ожидает |
+| 2 | Счёт, карантин, выплаты | готово |
+| 3 | Lichess OAuth и связка аккаунтов | готово |
+| 4 | Сбор партий и расчёт очков | следующий |
 | 5 | Веб-интерфейс | ожидает |
 | 6 | Интеграция в testnet | ожидает |
 | 7 | Демо-прогон | ожидает |

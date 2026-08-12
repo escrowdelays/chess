@@ -1,0 +1,201 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { Address } from '@ton/core';
+
+import { ErrorCode, OracleError } from '../src/errors';
+import { LinkingService } from '../src/links/service';
+import { FileLinkStore, MemoryLinkStore, type AccountLink } from '../src/links/store';
+import { blitzUser, StubLichessClient } from './helpers/lichess';
+import { addressOf } from './helpers/pool';
+
+const NOW = 1_800_000_000;
+
+const linkOf = (address: Address, lichessId: string, at = NOW): AccountLink => ({
+    tonAddress: address.toRawString(),
+    lichessId,
+    username: lichessId,
+    linkedAt: at,
+});
+
+describe('the account binding table', () => {
+    it('answers from either side', async () => {
+        const store = new MemoryLinkStore();
+        await store.save(linkOf(addressOf(1), 'alice'));
+
+        expect(await store.findByAddress(addressOf(1).toRawString())).toMatchObject({ lichessId: 'alice' });
+        expect(await store.findByLichessId('alice')).toMatchObject({ tonAddress: addressOf(1).toRawString() });
+    });
+
+    it('keeps one Lichess account on one address: rebinding evicts the old wallet', async () => {
+        const store = new MemoryLinkStore();
+        await store.save(linkOf(addressOf(1), 'alice'));
+        await store.save(linkOf(addressOf(2), 'alice'));
+
+        expect(await store.findByAddress(addressOf(1).toRawString())).toBeNull();
+        expect(await store.findByAddress(addressOf(2).toRawString())).toMatchObject({ lichessId: 'alice' });
+        expect(await store.list()).toHaveLength(1);
+    });
+
+    it('keeps one address on one Lichess account: rebinding evicts the old account', async () => {
+        const store = new MemoryLinkStore();
+        await store.save(linkOf(addressOf(1), 'alice'));
+        await store.save(linkOf(addressOf(1), 'bob'));
+
+        expect(await store.findByLichessId('alice')).toBeNull();
+        expect(await store.findByLichessId('bob')).toMatchObject({ tonAddress: addressOf(1).toRawString() });
+        expect(await store.list()).toHaveLength(1);
+    });
+
+    it('survives a restart', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'chesscrow-links-'));
+        const path = join(directory, 'nested', 'links.json');
+
+        try {
+            const store = await FileLinkStore.open(path);
+            await store.save(linkOf(addressOf(1), 'alice'));
+
+            const reopened = await FileLinkStore.open(path);
+            expect(await reopened.findByLichessId('alice')).toMatchObject({
+                tonAddress: addressOf(1).toRawString(),
+            });
+            expect(JSON.parse(await readFile(path, 'utf8'))).toHaveLength(1);
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('starts empty when the file does not exist yet', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'chesscrow-links-'));
+        try {
+            const store = await FileLinkStore.open(join(directory, 'links.json'));
+            expect(await store.list()).toEqual([]);
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('linking a wallet to a Lichess account', () => {
+    const setup = (now: () => number = () => NOW) => {
+        const lichess = new StubLichessClient();
+        const store = new MemoryLinkStore();
+        const service = new LinkingService(
+            { store, lichess, now },
+            {
+                lichessBaseUrl: 'https://lichess.org',
+                clientId: 'chesscrow-oracle',
+                redirectUri: 'http://localhost:8787/auth/lichess/callback',
+                sessionTtlSeconds: 600,
+            },
+        );
+        return { lichess, store, service };
+    };
+
+    it('completes the flow and records the binding', async () => {
+        const { lichess, service } = setup();
+        lichess.addUser(blitzUser({ id: 'alice' }));
+        lichess.addCode('code-1', 'alice');
+
+        const started = service.start({ tonAddress: addressOf(1) });
+        const link = await service.complete({ state: started.state, code: 'code-1' });
+
+        expect(link).toMatchObject({ tonAddress: addressOf(1).toRawString(), lichessId: 'alice' });
+        expect(await service.linkOf(addressOf(1))).toMatchObject({ lichessId: 'alice' });
+    });
+
+    it('redeems the code with the verifier the challenge was derived from', async () => {
+        const { lichess, service } = setup();
+        lichess.addUser(blitzUser({ id: 'alice' }));
+        lichess.addCode('code-1', 'alice');
+
+        const started = service.start({ tonAddress: addressOf(1) });
+        await service.complete({ state: started.state, code: 'code-1' });
+
+        const exchange = lichess.calls.find((call) => call.startsWith('exchangeCode:'));
+        const verifier = exchange?.split(':')[2] ?? '';
+        expect(verifier.length).toBeGreaterThanOrEqual(43);
+        expect(started.authorizationUrl).not.toContain(verifier);
+    });
+
+    it('gives the access token back once it has read the username', async () => {
+        const { lichess, service } = setup();
+        lichess.addUser(blitzUser({ id: 'alice' }));
+        lichess.addCode('code-1', 'alice');
+
+        const started = service.start({ tonAddress: addressOf(1) });
+        await service.complete({ state: started.state, code: 'code-1' });
+
+        // A Lichess token lives for a year. Keeping one for every player who ever linked an
+        // account would make this service worth attacking for its database alone.
+        expect(lichess.revoked).toEqual(['token-for-code-1']);
+    });
+
+    it('refuses a state it did not issue', async () => {
+        const { service } = setup();
+
+        await expect(service.complete({ state: 'made-up', code: 'code-1' })).rejects.toMatchObject({
+            code: ErrorCode.UNKNOWN_STATE,
+        });
+    });
+
+    it('refuses to replay a state that was already redeemed', async () => {
+        const { lichess, service } = setup();
+        lichess.addUser(blitzUser({ id: 'alice' }));
+        lichess.addCode('code-1', 'alice');
+
+        const started = service.start({ tonAddress: addressOf(1) });
+        await service.complete({ state: started.state, code: 'code-1' });
+
+        await expect(service.complete({ state: started.state, code: 'code-1' })).rejects.toMatchObject({
+            code: ErrorCode.UNKNOWN_STATE,
+        });
+    });
+
+    it('forgets a login nobody finished', () => {
+        let now = NOW;
+        const { service } = setup(() => now);
+
+        service.start({ tonAddress: addressOf(1) });
+        expect(service.pendingCount()).toBe(1);
+
+        now += 601;
+        expect(service.pendingCount()).toBe(0);
+    });
+
+    it('does not bind an account Lichess has flagged', async () => {
+        const { lichess, service } = setup();
+        lichess.addUser(blitzUser({ id: 'cheater', tosViolation: true }));
+        lichess.addCode('code-2', 'cheater');
+
+        const started = service.start({ tonAddress: addressOf(1) });
+
+        await expect(service.complete({ state: started.state, code: 'code-2' })).rejects.toMatchObject({
+            code: ErrorCode.TOS_VIOLATION,
+        });
+        expect(await service.linkOf(addressOf(1))).toBeNull();
+    });
+
+    it('names the missing binding when a permit is asked for without one', async () => {
+        const { service } = setup();
+
+        await expect(service.requireLink(addressOf(3))).rejects.toBeInstanceOf(OracleError);
+        await expect(service.requireLink(addressOf(3))).rejects.toMatchObject({ code: ErrorCode.NOT_LINKED });
+    });
+
+    it('recognises the same wallet whichever way its address is spelled', async () => {
+        const { lichess, service } = setup();
+        lichess.addUser(blitzUser({ id: 'alice' }));
+        lichess.addCode('code-1', 'alice');
+
+        const started = service.start({ tonAddress: addressOf(1) });
+        await service.complete({ state: started.state, code: 'code-1' });
+
+        const bounceable = Address.parse(addressOf(1).toString({ bounceable: true }));
+        const nonBounceable = Address.parse(addressOf(1).toString({ bounceable: false, urlSafe: true }));
+
+        expect(await service.linkOf(bounceable)).not.toBeNull();
+        expect(await service.linkOf(nonBounceable)).not.toBeNull();
+    });
+});

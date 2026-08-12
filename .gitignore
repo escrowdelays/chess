@@ -10,3 +10,5 @@ temp/
 coverage/
 .idea/
 .vscode/
+# Account bindings the oracle writes at runtime: real usernames, not fixtures.
+packages/oracle/data/
