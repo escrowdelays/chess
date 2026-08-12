@@ -33,6 +33,7 @@ export function buildInitialPoolStorage(identity: PoolIdentity): Cell {
         .storeUint(0, 32) // quarantineUntil
         .storeUint(0, 32) // resultsPublishedAt
         .storeBit(false) // sponsorClaimed
+        .storeUint(0, 1) // takenLichessIds: empty dictionary
         .endCell();
 
     return beginCell()

@@ -18,8 +18,11 @@ const PERF_RAPID = 3
 
 // --- configuration bounds enforced on pool creation ---
 
-/// The whole participant registry must fit into one dictionary and be cheap to iterate.
-const MAX_PARTICIPANTS_HARD_CAP = 16
+/// Upper bound on the roster. The number itself is `participantCount`'s uint8 ceiling:
+/// no single message iterates the registry, so the cost of a join does not grow with the
+/// pool's size and nothing below this bound is expensive. Going higher means widening
+/// participantCount to uint16 and splitting result reporting into chunks.
+const MAX_PARTICIPANTS_HARD_CAP = 255
 
 /// A pool of one has nothing to distribute.
 const MIN_PARTICIPANTS_ALLOWED = 2

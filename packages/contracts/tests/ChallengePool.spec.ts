@@ -342,7 +342,6 @@ describe('ChallengePool', () => {
         it.each([
             ['fewer than two participants', { minParticipants: 1 }],
             ['a maximum below the minimum', { minParticipants: 4, maxParticipants: 3 }],
-            ['more participants than the registry holds', { maxParticipants: 17 }],
             ['a start that has already passed', { startsAt: T0 - 1, registrationDeadline: T0 - 1 }],
             ['an end before the start', { endsAt: STARTS_AT - 1 }],
             ['registration closing after the start', { registrationDeadline: STARTS_AT + 1 }],
@@ -356,6 +355,68 @@ describe('ChallengePool', () => {
                 success: false,
                 exitCode: PoolErrors.INVALID_CONFIG,
             });
+        });
+    });
+
+    // A pool is meant to fit anything from three friends playing ten games to a club
+    // running a season, so the shape of the tournament is configuration, not policy.
+    describe('parameter ranges', () => {
+        const opens = async (seqno: number, terms: PoolTerms) => {
+            const created = await createPool({ seqno, terms });
+            return (await created.pool.getPoolState()).state;
+        };
+
+        it('accepts a pool of two and a pool of two hundred and fifty-five', async () => {
+            expect(await opens(10, defaultTerms({ minParticipants: 2, maxParticipants: 2 }))).toBe(
+                PoolState.REGISTRATION,
+            );
+            expect(await opens(11, defaultTerms({ minParticipants: 2, maxParticipants: 255 }))).toBe(
+                PoolState.REGISTRATION,
+            );
+        });
+
+        it('accepts a single game and accepts sixty-five thousand', async () => {
+            const rules = defaultTerms().gameRules;
+            expect(await opens(12, defaultTerms({ gameRules: { ...rules, gameLimit: 1 } }))).toBe(
+                PoolState.REGISTRATION,
+            );
+            expect(await opens(13, defaultTerms({ gameRules: { ...rules, gameLimit: 65535 } }))).toBe(
+                PoolState.REGISTRATION,
+            );
+        });
+
+        it('accepts any buy-in, including none at all', async () => {
+            expect(await opens(14, defaultTerms({ buyIn: 0n }))).toBe(PoolState.REGISTRATION);
+            expect(await opens(15, defaultTerms({ buyIn: 1_000_000n * UNIT }))).toBe(PoolState.REGISTRATION);
+        });
+
+        it('lets players into a pool funded entirely by its sponsor', async () => {
+            const free = (await createPool({ seqno: 16, terms: defaultTerms({ buyIn: 0n }) })).pool;
+
+            const result = await join(alice, { target: free, amount: 0n });
+
+            expect(refundReasons(result)).toEqual([]);
+            const state = await free.getPoolState();
+            expect(state.participantCount).toBe(1);
+            expect(state.pot).toBe(0n);
+        });
+
+        it('seats a roster larger than one dictionary scan would make affordable', async () => {
+            const big = (
+                await createPool({ seqno: 17, terms: defaultTerms({ minParticipants: 2, maxParticipants: 20 }) })
+            ).pool;
+
+            for (let i = 0; i < 20; i++) {
+                const player = await blockchain.treasury(`player-${i}`);
+                await master.sendFaucet(player.getSender(), { value: toNano('0.1') });
+                const result = await join(player, { target: big });
+                expect(refundReasons(result)).toEqual([]);
+            }
+
+            const state = await big.getPoolState();
+            expect(state.participantCount).toBe(20);
+            expect(state.pot).toBe(20n * BUY_IN);
+            expect((await big.getParticipants()).size).toBe(20);
         });
     });
 

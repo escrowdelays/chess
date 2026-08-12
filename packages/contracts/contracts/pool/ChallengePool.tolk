@@ -91,7 +91,9 @@ fun refundDeposit(
 fun validatePoolConfig(config: PoolConfig) {
     assert (config.minParticipants >= MIN_PARTICIPANTS_ALLOWED) throw ERR_INVALID_CONFIG;
     assert (config.maxParticipants >= config.minParticipants) throw ERR_INVALID_CONFIG;
-    assert (config.maxParticipants <= MAX_PARTICIPANTS_HARD_CAP) throw ERR_INVALID_CONFIG;
+    // No check against MAX_PARTICIPANTS_HARD_CAP: it equals the uint8 ceiling of the field
+    // itself, so a larger roster cannot even be expressed in the message. The constant is
+    // kept for clients, which need to know the bound before they build the terms.
     assert (config.registrationDeadline <= config.startsAt) throw ERR_INVALID_CONFIG;
     assert (config.startsAt < config.endsAt) throw ERR_INVALID_CONFIG;
     assert (config.startsAt > blockchain.now()) throw ERR_INVALID_CONFIG;
@@ -266,18 +268,16 @@ fun onInternalMessage(in: InMessage) {
                 return;
             }
 
-            // One Lichess account, one seat. Cheap to enforce here because the registry is
-            // capped at 16 entries, and it closes the obvious Sybil route of entering the
-            // same pool several times from different TON wallets.
-            var scan = storage.participants.findFirst();
-            while (scan.isFound) {
-                if (scan.loadValue().lichessIdHash == permit.lichessIdHash) {
-                    refundDeposit(poolWallet!, depositor!, msg.jettonAmount, msg.queryId, REFUND_LICHESS_ID_TAKEN);
-                    return;
-                }
-                scan = storage.participants.iterateNext(scan);
+            // One Lichess account, one seat: the obvious Sybil route is to enter the same
+            // pool several times from different TON wallets. Answered from a dedicated
+            // index, so the check costs the same on a pool of three and a pool of two
+            // hundred — a scan over the roster would make the last seat the priciest.
+            if (runtime.takenLichessIds.exists(permit.lichessIdHash)) {
+                refundDeposit(poolWallet!, depositor!, msg.jettonAmount, msg.queryId, REFUND_LICHESS_ID_TAKEN);
+                return;
             }
 
+            runtime.takenLichessIds.set(permit.lichessIdHash, true);
             storage.participants.set(depositor!, {
                 lichessIdHash: permit.lichessIdHash,
                 buyInPaid: msg.jettonAmount,

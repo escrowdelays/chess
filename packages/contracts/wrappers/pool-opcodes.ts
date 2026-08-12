@@ -33,9 +33,12 @@ export const PerfType = {
 } as const;
 
 export const PoolLimits = {
-    MAX_PARTICIPANTS_HARD_CAP: 16,
+    /** participantCount is a uint8; nothing below this bound costs extra, see params.tolk */
+    MAX_PARTICIPANTS_HARD_CAP: 255,
     MIN_PARTICIPANTS_ALLOWED: 2,
     MIN_ORACLE_DEADLINE: 3600,
+    /** gameLimit is a uint16 and is only required to be non-zero */
+    MAX_GAME_LIMIT: 65535,
 } as const;
 
 export const ScorePoints = {

@@ -72,7 +72,11 @@ struct PoolRuntime {
     quarantineUntil: uint32
     resultsPublishedAt: uint32
     sponsorClaimed: bool
-}                                       // <= 621 bits
+    /// Which Lichess accounts already hold a seat. A second index rather than a scan over
+    /// `participants`, so that checking "one account, one seat" costs the same whether the
+    /// pool holds three players or two hundred.
+    takenLichessIds: map<uint256, bool> // 1 + ref
+}                                       // <= 622 bits, 1 ref
 
 struct ParticipantEntry {
     /// sha256 of the Lichess username, the on-chain half of the account binding.
@@ -137,6 +141,7 @@ fun buildInitialPoolStorage(factoryAddress: address, creatorAddress: address, po
         quarantineUntil: 0,
         resultsPublishedAt: 0,
         sponsorClaimed: false,
+        takenLichessIds: [],
     };
 
     return {
