@@ -10,6 +10,8 @@ export const PoolOpcodes = {
     POKE_STATE: 0x1a5c0002,
     CANCEL_POOL: 0x1a5c0003,
     CLAIM: 0x1a5c0004,
+    SUBMIT_RESULTS: 0x1a5c0005,
+    DISQUALIFY_PLAYER: 0x1a5c0006,
     // jetton transfer forward payloads
     JOIN_POOL: 0x6a6f696e,
     SPONSOR: 0x73706f6e,
@@ -53,7 +55,11 @@ export const PoolErrors = {
     NOT_INITIALIZED: 1003,
     WRONG_STATE: 1004,
     NOT_FROM_CREATOR: 1005,
+    NOT_FROM_ORACLE: 1006,
     UNKNOWN_JETTON_SENDER: 1007,
+    UNKNOWN_PARTICIPANT: 1008,
+    SCORE_ALREADY_SET: 1009,
+    SCORE_TOO_HIGH: 1010,
     NOTHING_TO_CLAIM: 1011,
     INVALID_CONFIG: 1012,
     TOO_EARLY: 1013,
@@ -62,6 +68,7 @@ export const PoolErrors = {
     WALLET_ALREADY_KNOWN: 1016,
     QUARANTINE_TOO_SHORT: 1017,
     NOT_FROM_ADMIN: 1018,
+    ALREADY_DISQUALIFIED: 1019,
 } as const;
 
 /**

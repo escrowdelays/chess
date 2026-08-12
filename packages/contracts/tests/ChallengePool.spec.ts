@@ -125,17 +125,79 @@ describe('ChallengePool', () => {
         });
     };
 
-    const sponsor = async (from: SandboxContract<TreasuryContract>, amount: bigint) => {
+    const sponsor = async (
+        from: SandboxContract<TreasuryContract>,
+        amount: bigint,
+        target: SandboxContract<ChallengePool> = pool,
+    ) => {
         const wallet = await walletOf(from.address);
         return wallet.sendTransfer(from.getSender(), {
             value: toNano('0.5'),
             jettonAmount: amount,
-            recipient: pool.address,
+            recipient: target.address,
             sendExcessesTo: from.address,
             forwardTonAmount: toNano('0.25'),
             forwardPayload: buildSponsorPayload(),
         });
     };
+
+    /** Whoever pokes gains nothing, so any sender will do. */
+    const poke = async (target: SandboxContract<ChallengePool> = pool) =>
+        target.sendPoke(bob.getSender(), { value: toNano('0.05') });
+
+    const jettonBalance = async (owner: SandboxContract<TreasuryContract>): Promise<bigint> =>
+        (await walletOf(owner.address)).getBalance();
+
+    /** Seats a roster and walks the pool to the point where the oracle is expected to report. */
+    const seatAndRun = async (
+        players: SandboxContract<TreasuryContract>[],
+        opts: { target?: SandboxContract<ChallengePool>; sponsorAmount?: bigint } = {},
+    ) => {
+        const target = opts.target ?? pool;
+
+        if (opts.sponsorAmount) {
+            await sponsor(creator, opts.sponsorAmount, target);
+        }
+        for (const player of players) {
+            await join(player, { target });
+        }
+
+        blockchain.now = STARTS_AT;
+        await poke(target);
+        blockchain.now = ENDS_AT;
+        await poke(target);
+
+        return target;
+    };
+
+    /** The oracle's address in this suite is the admin's, see the factory config below. */
+    const submitScores = async (
+        scores: [SandboxContract<TreasuryContract> | Address, number][],
+        opts: {
+            target?: SandboxContract<ChallengePool>;
+            isFinal?: boolean;
+            from?: SandboxContract<TreasuryContract>;
+        } = {},
+    ) => {
+        const target = opts.target ?? pool;
+        return target.sendSubmitResults((opts.from ?? admin).getSender(), {
+            value: toNano('0.2'),
+            scores: scores.map(([who, points]): [Address, number] => [
+                who instanceof Address ? who : who.address,
+                points,
+            ]),
+            isFinal: opts.isFinal ?? true,
+        });
+    };
+
+    const disqualify = async (
+        player: SandboxContract<TreasuryContract>,
+        opts: { target?: SandboxContract<ChallengePool>; from?: SandboxContract<TreasuryContract> } = {},
+    ) =>
+        (opts.target ?? pool).sendDisqualify((opts.from ?? admin).getSender(), {
+            value: toNano('0.05'),
+            player: player.address,
+        });
 
     beforeAll(async () => {
         masterCode = await compile('TestUsdtMaster');
@@ -844,6 +906,590 @@ describe('ChallengePool', () => {
             await pool.sendClaim(creator.getSender(), { value: toNano('0.15') });
 
             expect((await pool.getPoolState()).pot).toBe(0n);
+        });
+    });
+
+    describe('publishing the score', () => {
+        it('records the table and opens the quarantine', async () => {
+            await seatAndRun([alice, bob]);
+
+            const result = await submitScores([
+                [alice, 7],
+                [bob, 3],
+            ]);
+            expect(result.transactions).toHaveTransaction({ to: pool.address, success: true });
+
+            const state = await pool.getPoolState();
+            expect(state.state).toBe(PoolState.QUARANTINE);
+            expect(state.totalScorePoints).toBe(10);
+            expect(state.scoredCount).toBe(2);
+            expect(state.resultsPublishedAt).toBe(ENDS_AT);
+            expect(state.quarantineUntil).toBe(ENDS_AT);
+
+            const entry = await pool.getParticipant(alice.address);
+            expect(entry.scorePoints).toBe(7);
+            expect(entry.scoreReported).toBe(true);
+        });
+
+        it('takes a table from the oracle and from nobody else', async () => {
+            await seatAndRun([alice, bob]);
+
+            const result = await submitScores([[alice, 10]], { from: bob });
+
+            expect(result.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.NOT_FROM_ORACLE,
+            });
+            expect((await pool.getPoolState()).state).toBe(PoolState.AWAITING_RESULTS);
+        });
+
+        it('refuses a table while the pool is still registering or still running', async () => {
+            await join(alice);
+            await join(bob);
+
+            const whileRegistering = await submitScores([[alice, 4]]);
+            expect(whileRegistering.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.WRONG_STATE,
+            });
+
+            blockchain.now = STARTS_AT;
+            await poke();
+
+            const whileRunning = await submitScores([[alice, 4]]);
+            expect(whileRunning.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.WRONG_STATE,
+            });
+            expect((await pool.getParticipant(alice.address)).scoreReported).toBe(false);
+        });
+
+        it('accepts the table in chunks and closes it with the last one', async () => {
+            await seatAndRun([alice, bob, carol]);
+
+            await submitScores([[alice, 5]], { isFinal: false });
+            let state = await pool.getPoolState();
+            expect(state.state).toBe(PoolState.AWAITING_RESULTS);
+            expect(state.totalScorePoints).toBe(5);
+
+            await submitScores(
+                [
+                    [bob, 3],
+                    [carol, 0],
+                ],
+                { isFinal: true },
+            );
+            state = await pool.getPoolState();
+            expect(state.state).toBe(PoolState.QUARANTINE);
+            expect(state.totalScorePoints).toBe(8);
+            expect(state.scoredCount).toBe(2);
+        });
+
+        it('refuses a whole chunk that names somebody who never joined', async () => {
+            await seatAndRun([alice, bob]);
+
+            const result = await submitScores([
+                [alice, 6],
+                [carol, 4],
+            ]);
+
+            expect(result.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.UNKNOWN_PARTICIPANT,
+            });
+            // The line that came before the bad one is gone too: a report built against the
+            // wrong roster is not worth salvaging.
+            expect((await pool.getPoolState()).totalScorePoints).toBe(0);
+            expect((await pool.getParticipant(alice.address)).scorePoints).toBe(0);
+        });
+
+        it('scores each participant once, so a resent chunk cannot double the table', async () => {
+            await seatAndRun([alice, bob]);
+            await submitScores([[alice, 6]], { isFinal: false });
+
+            const resent = await submitScores(
+                [
+                    [alice, 6],
+                    [bob, 2],
+                ],
+                { isFinal: false },
+            );
+
+            expect(resent.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.SCORE_ALREADY_SET,
+            });
+            expect((await pool.getPoolState()).totalScorePoints).toBe(6);
+            expect((await pool.getParticipant(bob.address)).scoreReported).toBe(false);
+        });
+
+        it('refuses a score no set of games could have produced', async () => {
+            await seatAndRun([alice, bob]);
+
+            // gameLimit is 20, so two points per game caps the score at 40.
+            const tooHigh = await submitScores([[alice, 41]], { isFinal: false });
+            expect(tooHigh.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.SCORE_TOO_HIGH,
+            });
+
+            await submitScores([[alice, 40]], { isFinal: false });
+            expect((await pool.getPoolState()).totalScorePoints).toBe(40);
+        });
+
+        it('unwinds the pool when the oracle abandons the report between chunks', async () => {
+            await seatAndRun([alice, bob]);
+            await submitScores([[alice, 6]], { isFinal: false });
+
+            blockchain.now = ENDS_AT + ORACLE_DEADLINE;
+            await poke();
+            expect((await pool.getPoolState()).state).toBe(PoolState.CANCELLED);
+
+            // A half-published score changes nothing about a cancellation: everyone is made whole.
+            const before = await jettonBalance(alice);
+            await pool.sendClaim(alice.getSender(), { value: toNano('0.15') });
+            expect(await jettonBalance(alice)).toBe(before + BUY_IN);
+        });
+
+        it('holds the money for the whole quarantine and then finalizes', async () => {
+            const guarded = (await createPool({ seqno: 20, terms: defaultTerms({ quarantinePeriod: 3600 }) })).pool;
+            await seatAndRun([alice, bob], { target: guarded });
+            await submitScores(
+                [
+                    [alice, 6],
+                    [bob, 4],
+                ],
+                { target: guarded },
+            );
+
+            expect((await guarded.getPoolState()).quarantineUntil).toBe(ENDS_AT + 3600);
+
+            const denied = await guarded.sendClaim(alice.getSender(), { value: toNano('0.15') });
+            expect(denied.transactions).toHaveTransaction({
+                to: guarded.address,
+                success: false,
+                exitCode: PoolErrors.WRONG_STATE,
+            });
+
+            const tooEarly = await poke(guarded);
+            expect(tooEarly.transactions).toHaveTransaction({
+                to: guarded.address,
+                success: false,
+                exitCode: PoolErrors.TOO_EARLY,
+            });
+            expect((await guarded.getPoolState()).state).toBe(PoolState.QUARANTINE);
+
+            blockchain.now = ENDS_AT + 3600;
+            await poke(guarded);
+
+            const state = await guarded.getPoolState();
+            expect(state.state).toBe(PoolState.FINALIZED);
+            expect(state.finalPot).toBe(2n * BUY_IN);
+            expect(state.unclaimedShares).toBe(2);
+        });
+    });
+
+    describe('payouts', () => {
+        /** Score sets chosen so that the division does not come out even. */
+        const scoreSets: [number[], bigint][] = [
+            [[7, 11, 13], 250n * UNIT],
+            [[1, 1, 1], 0n],
+            [[40, 0, 3], 333n * UNIT],
+        ];
+
+        it.each(scoreSets)('divides the pot in proportion to %s over a deposit of %s', async (scores, deposit) => {
+            const players = [alice, bob, carol];
+            await seatAndRun(players, { sponsorAmount: deposit });
+            await submitScores(players.map((player, i): [SandboxContract<TreasuryContract>, number] => [player, scores[i]]));
+            await poke(); // quarantine is zero here, so this finalizes straight away
+
+            const pot = deposit + BigInt(players.length) * BUY_IN;
+            const totalSp = BigInt(scores.reduce((sum, points) => sum + points, 0));
+            expect((await pool.getPoolState()).finalPot).toBe(pot);
+
+            let paidOut = 0n;
+            for (const [i, player] of players.entries()) {
+                const expected = (pot * BigInt(scores[i])) / totalSp;
+                const before = await jettonBalance(player);
+
+                const result = await pool.sendClaim(player.getSender(), { value: toNano('0.15') });
+                if (expected === 0n) {
+                    // Nothing to send, so nothing to claim — the buy-in stays in the pot.
+                    expect(result.transactions).toHaveTransaction({
+                        to: pool.address,
+                        success: false,
+                        exitCode: PoolErrors.NOTHING_TO_CLAIM,
+                    });
+                }
+
+                const paid = (await jettonBalance(player)) - before;
+                expect(paid).toBe(expected);
+                paidOut += paid;
+            }
+
+            const creatorBefore = await jettonBalance(creator);
+            await pool.sendClaim(creator.getSender(), { value: toNano('0.15') });
+            const remainder = (await jettonBalance(creator)) - creatorBefore;
+
+            // Invariant 1 of the spec: nothing is created and nothing disappears.
+            expect(paidOut + remainder).toBe(pot);
+            expect((await pool.getPoolState()).pot).toBe(0n);
+        });
+
+        it('pays each share once', async () => {
+            await seatAndRun([alice, bob]);
+            await submitScores([
+                [alice, 6],
+                [bob, 4],
+            ]);
+            await poke();
+
+            await pool.sendClaim(alice.getSender(), { value: toNano('0.15') });
+            const again = await pool.sendClaim(alice.getSender(), { value: toNano('0.15') });
+
+            expect(again.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.NOTHING_TO_CLAIM,
+            });
+            expect((await pool.getParticipant(alice.address)).claimed).toBe(true);
+        });
+
+        it('pays nobody while the score is published but the quarantine is not over', async () => {
+            const guarded = (await createPool({ seqno: 21, terms: defaultTerms({ quarantinePeriod: 3600 }) })).pool;
+            await seatAndRun([alice, bob], { target: guarded });
+            await submitScores(
+                [
+                    [alice, 6],
+                    [bob, 4],
+                ],
+                { target: guarded },
+            );
+
+            for (const claimant of [alice, creator]) {
+                const result = await guarded.sendClaim(claimant.getSender(), { value: toNano('0.15') });
+                expect(result.transactions).toHaveTransaction({
+                    to: guarded.address,
+                    success: false,
+                    exitCode: PoolErrors.WRONG_STATE,
+                });
+            }
+            expect((await guarded.getPoolState()).pot).toBe(2n * BUY_IN);
+        });
+
+        it('pays nobody while the tournament is still on', async () => {
+            await seatAndRun([alice, bob]);
+
+            const result = await pool.sendClaim(alice.getSender(), { value: toNano('0.15') });
+            expect(result.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.WRONG_STATE,
+            });
+        });
+
+        it('lets the creator take what rounding left behind, and only once nobody is owed', async () => {
+            const players = [alice, bob, carol];
+            // One extra unit on top of three equal buy-ins: three equal scores cannot divide it.
+            await seatAndRun(players, { sponsorAmount: 1n });
+            await submitScores(players.map((player): [SandboxContract<TreasuryContract>, number] => [player, 1]));
+            await poke();
+
+            const tooEarly = await pool.sendClaim(creator.getSender(), { value: toNano('0.15') });
+            expect(tooEarly.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.NOTHING_TO_CLAIM,
+            });
+
+            for (const player of players) {
+                await pool.sendClaim(player.getSender(), { value: toNano('0.15') });
+            }
+            expect((await pool.getPoolState()).unclaimedShares).toBe(0);
+
+            // The sweep belongs to the creator alone, even with nobody else owed anything.
+            const stranger = await pool.sendClaim(admin.getSender(), { value: toNano('0.15') });
+            expect(stranger.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.NOTHING_TO_CLAIM,
+            });
+
+            const before = await jettonBalance(creator);
+            await pool.sendClaim(creator.getSender(), { value: toNano('0.15') });
+
+            expect((await jettonBalance(creator)) - before).toBe(1n);
+            expect((await pool.getPoolState()).pot).toBe(0n);
+        });
+
+        it('pays a creator who also played both a share and the remainder', async () => {
+            // One unit on top of two buy-ins, so that seven points cannot divide the pot evenly.
+            await seatAndRun([creator, alice], { sponsorAmount: 1n });
+            await submitScores([
+                [creator, 3],
+                [alice, 4],
+            ]);
+            await poke();
+
+            const pot = 2n * BUY_IN + 1n;
+            const aliceShare = (pot * 4n) / 7n;
+            const creatorShare = (pot * 3n) / 7n;
+
+            const aliceBefore = await jettonBalance(alice);
+            await pool.sendClaim(alice.getSender(), { value: toNano('0.15') });
+            expect((await jettonBalance(alice)) - aliceBefore).toBe(aliceShare);
+
+            const creatorBefore = await jettonBalance(creator);
+            await pool.sendClaim(creator.getSender(), { value: toNano('0.15') });
+
+            // The last claim settles the share and sweeps what floor division left over.
+            expect((await jettonBalance(creator)) - creatorBefore).toBe(pot - aliceShare);
+            expect(pot - aliceShare - creatorShare).toBe(1n);
+            expect((await pool.getPoolState()).pot).toBe(0n);
+        });
+
+        it('computes and pays a pool of twenty exactly as it does a pool of two', async () => {
+            const big = (
+                await createPool({ seqno: 30, terms: defaultTerms({ minParticipants: 2, maxParticipants: 20 }) })
+            ).pool;
+
+            const players: SandboxContract<TreasuryContract>[] = [];
+            for (let i = 0; i < 20; i++) {
+                const player = await blockchain.treasury(`scorer-${i}`);
+                await master.sendFaucet(player.getSender(), { value: toNano('0.1') });
+                players.push(player);
+            }
+            await seatAndRun(players, { target: big });
+
+            const scores = players.map((_, i) => i + 1);
+            const line = (i: number): [SandboxContract<TreasuryContract>, number] => [players[i], scores[i]];
+            await submitScores(
+                players.slice(0, 10).map((_, i) => line(i)),
+                { target: big, isFinal: false },
+            );
+            await submitScores(
+                players.slice(10).map((_, i) => line(i + 10)),
+                { target: big, isFinal: true },
+            );
+            await poke(big);
+
+            const pot = 20n * BUY_IN;
+            const totalSp = BigInt(scores.reduce((sum, points) => sum + points, 0));
+            const state = await big.getPoolState();
+            expect(state.state).toBe(PoolState.FINALIZED);
+            expect(state.finalPot).toBe(pot);
+            expect(state.totalScorePoints).toBe(Number(totalSp));
+
+            let paidOut = 0n;
+            for (const [i, player] of players.entries()) {
+                const before = await jettonBalance(player);
+                await big.sendClaim(player.getSender(), { value: toNano('0.15') });
+                const paid = (await jettonBalance(player)) - before;
+
+                expect(paid).toBe((pot * BigInt(scores[i])) / totalSp);
+                paidOut += paid;
+            }
+
+            const creatorBefore = await jettonBalance(creator);
+            await big.sendClaim(creator.getSender(), { value: toNano('0.15') });
+            const remainder = (await jettonBalance(creator)) - creatorBefore;
+
+            expect(paidOut + remainder).toBe(pot);
+            expect((await big.getPoolState()).pot).toBe(0n);
+        });
+    });
+
+    describe('disqualification', () => {
+        it('moves the cheater share to everyone else, exactly by the formula', async () => {
+            const players = [alice, bob, carol];
+            await seatAndRun(players);
+            await submitScores([
+                [alice, 10],
+                [bob, 6],
+                [carol, 4],
+            ]);
+
+            await disqualify(carol);
+
+            const state = await pool.getPoolState();
+            expect(state.totalScorePoints).toBe(16);
+            expect(state.scoredCount).toBe(2);
+            expect(state.disqualifiedCount).toBe(1);
+
+            const voided = await pool.getParticipant(carol.address);
+            expect(voided.disqualified).toBe(true);
+            expect(voided.scorePoints).toBe(0);
+
+            await poke();
+            const pot = 3n * BUY_IN;
+
+            for (const [player, points] of [
+                [alice, 10n],
+                [bob, 6n],
+            ] as [SandboxContract<TreasuryContract>, bigint][]) {
+                const before = await jettonBalance(player);
+                await pool.sendClaim(player.getSender(), { value: toNano('0.15') });
+                // Divided by 16 rather than 20: the cheater buy-in is now part of the honest shares.
+                expect((await jettonBalance(player)) - before).toBe((pot * points) / 16n);
+            }
+
+            const refused = await pool.sendClaim(carol.getSender(), { value: toNano('0.15') });
+            expect(refused.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.NOTHING_TO_CLAIM,
+            });
+            expect((await pool.getPoolState()).pot).toBe(0n);
+        });
+
+        it('hands the whole pot to the creator when everyone is disqualified', async () => {
+            await seatAndRun([alice, bob], { sponsorAmount: 100n * UNIT });
+            await submitScores([
+                [alice, 6],
+                [bob, 4],
+            ]);
+
+            await disqualify(alice);
+            await disqualify(bob);
+
+            const quarantined = await pool.getPoolState();
+            expect(quarantined.totalScorePoints).toBe(0);
+            expect(quarantined.disqualifiedCount).toBe(2);
+
+            await poke();
+            expect((await pool.getPoolState()).unclaimedShares).toBe(0);
+
+            const before = await jettonBalance(creator);
+            await pool.sendClaim(creator.getSender(), { value: toNano('0.15') });
+            expect((await jettonBalance(creator)) - before).toBe(100n * UNIT + 2n * BUY_IN);
+
+            const refused = await pool.sendClaim(alice.getSender(), { value: toNano('0.15') });
+            expect(refused.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.NOTHING_TO_CLAIM,
+            });
+            expect((await pool.getPoolState()).pot).toBe(0n);
+        });
+
+        it('returns the buy-ins when nobody scored at all', async () => {
+            await seatAndRun([alice, bob], { sponsorAmount: 100n * UNIT });
+
+            // A report with an empty table: the tournament happened and nobody qualified for a point.
+            await submitScores([]);
+            expect((await pool.getPoolState()).totalScorePoints).toBe(0);
+
+            await poke();
+            expect((await pool.getPoolState()).unclaimedShares).toBe(2);
+
+            for (const player of [alice, bob]) {
+                const before = await jettonBalance(player);
+                await pool.sendClaim(player.getSender(), { value: toNano('0.15') });
+                expect((await jettonBalance(player)) - before).toBe(BUY_IN);
+            }
+
+            const before = await jettonBalance(creator);
+            await pool.sendClaim(creator.getSender(), { value: toNano('0.15') });
+            expect((await jettonBalance(creator)) - before).toBe(100n * UNIT);
+            expect((await pool.getPoolState()).pot).toBe(0n);
+        });
+
+        it('returns the buy-ins only to the honest when nobody scored and one cheated', async () => {
+            await seatAndRun([alice, bob, carol], { sponsorAmount: 60n * UNIT });
+            await submitScores([]);
+            await disqualify(carol);
+            await poke();
+
+            // Claimed before anyone else, to prove the creator entitlement does not depend
+            // on the order in which people come for their money.
+            const creatorBefore = await jettonBalance(creator);
+            await pool.sendClaim(creator.getSender(), { value: toNano('0.15') });
+            expect((await jettonBalance(creator)) - creatorBefore).toBe(60n * UNIT + BUY_IN);
+
+            for (const player of [alice, bob]) {
+                const before = await jettonBalance(player);
+                await pool.sendClaim(player.getSender(), { value: toNano('0.15') });
+                expect((await jettonBalance(player)) - before).toBe(BUY_IN);
+            }
+
+            const refused = await pool.sendClaim(carol.getSender(), { value: toNano('0.15') });
+            expect(refused.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.NOTHING_TO_CLAIM,
+            });
+            expect((await pool.getPoolState()).pot).toBe(0n);
+        });
+
+        it('takes a disqualification from the oracle and from nobody else', async () => {
+            await seatAndRun([alice, bob]);
+            await submitScores([
+                [alice, 6],
+                [bob, 4],
+            ]);
+
+            const result = await disqualify(alice, { from: bob });
+            expect(result.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.NOT_FROM_ORACLE,
+            });
+            expect((await pool.getParticipant(alice.address)).disqualified).toBe(false);
+        });
+
+        it('refuses a disqualification before the score is published and after the pool is finalized', async () => {
+            await seatAndRun([alice, bob]);
+
+            const beforeScore = await disqualify(alice);
+            expect(beforeScore.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.WRONG_STATE,
+            });
+
+            await submitScores([
+                [alice, 6],
+                [bob, 4],
+            ]);
+            await poke();
+
+            const afterFinal = await disqualify(alice);
+            expect(afterFinal.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.WRONG_STATE,
+            });
+            expect((await pool.getParticipant(alice.address)).disqualified).toBe(false);
+        });
+
+        it('refuses to disqualify a stranger, or the same player twice', async () => {
+            await seatAndRun([alice, bob]);
+            await submitScores([
+                [alice, 6],
+                [bob, 4],
+            ]);
+
+            const stranger = await disqualify(carol);
+            expect(stranger.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.UNKNOWN_PARTICIPANT,
+            });
+
+            await disqualify(alice);
+            const twice = await disqualify(alice);
+            expect(twice.transactions).toHaveTransaction({
+                to: pool.address,
+                success: false,
+                exitCode: PoolErrors.ALREADY_DISQUALIFIED,
+            });
+            expect((await pool.getPoolState()).totalScorePoints).toBe(4);
         });
     });
 });

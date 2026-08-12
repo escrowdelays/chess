@@ -65,27 +65,42 @@ struct PoolRuntime {
     /// cannot tell a real deposit from tokens sent by a counterfeit jetton, so deposits
     /// are refused.
     poolJettonWallet: address?          // 2 or 267
-    pot: coins                          // sponsorDeposited + every buyIn still held
-    sponsorDeposited: coins
-    participantCount: uint8
-    totalScorePoints: uint32            // sum over non-disqualified participants
-    quarantineUntil: uint32
-    resultsPublishedAt: uint32
-    sponsorClaimed: bool
+    pot: coins                          // 124, sponsorDeposited + every buyIn still held
+    sponsorDeposited: coins             // 124
+    /// The pot as it stood the moment the pool was finalized. Shares are computed against
+    /// this rather than against `pot`, which shrinks with every claim.
+    finalPot: coins                     // 124
+    participantCount: uint8             // 8
+    disqualifiedCount: uint8            // 8
+    /// How many non-disqualified participants hold a non-zero score. Together with
+    /// `participantCount` and `disqualifiedCount` this is enough to know how many shares
+    /// are still owed without ever walking the roster.
+    scoredCount: uint8                  // 8
+    /// Shares owed but not yet taken, fixed at finalization and counted down by claims.
+    /// While it is above zero the creator cannot sweep what is left in the pot.
+    unclaimedShares: uint8              // 8
+    totalScorePoints: uint32            // 32, sum over non-disqualified participants
+    quarantineUntil: uint32             // 32
+    resultsPublishedAt: uint32          // 32
+    sponsorClaimed: bool                // 1
     /// Which Lichess accounts already hold a seat. A second index rather than a scan over
     /// `participants`, so that checking "one account, one seat" costs the same whether the
     /// pool holds three players or two hundred.
     takenLichessIds: map<uint256, bool> // 1 + ref
-}                                       // <= 622 bits, 1 ref
+}                                       // <= 770 bits, 1 ref
 
 struct ParticipantEntry {
     /// sha256 of the Lichess username, the on-chain half of the account binding.
     lichessIdHash: uint256              // 256
     buyInPaid: coins                    // 124
     scorePoints: uint32                 // 32
+    /// Whether the oracle has already reported this participant's score. Distinct from
+    /// `scorePoints != 0`, because a genuine score of zero must not be reportable twice:
+    /// results arrive in chunks and a resent chunk would otherwise add points again.
+    scoreReported: bool                 // 1
     disqualified: bool                  // 1
     claimed: bool                       // 1
-}                                       // 414 bits
+}                                       // 415 bits
 
 /// The first three fields are the pool's identity: they alone determine the contract
 /// address, so `(factory, creator, seqno)` is enough for anyone to find a pool without
@@ -136,7 +151,11 @@ fun buildInitialPoolStorage(factoryAddress: address, creatorAddress: address, po
         poolJettonWallet: null,
         pot: 0,
         sponsorDeposited: 0,
+        finalPot: 0,
         participantCount: 0,
+        disqualifiedCount: 0,
+        scoredCount: 0,
+        unclaimedShares: 0,
         totalScorePoints: 0,
         quarantineUntil: 0,
         resultsPublishedAt: 0,

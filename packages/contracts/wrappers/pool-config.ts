@@ -42,6 +42,7 @@ export type ParticipantEntry = {
     lichessIdHash: bigint;
     buyInPaid: bigint;
     scorePoints: number;
+    scoreReported: boolean;
     disqualified: boolean;
     claimed: boolean;
 };
@@ -107,6 +108,7 @@ export const participantEntryValue: DictionaryValue<ParticipantEntry> = {
             .storeUint(src.lichessIdHash, 256)
             .storeCoins(src.buyInPaid)
             .storeUint(src.scorePoints, 32)
+            .storeBit(src.scoreReported)
             .storeBit(src.disqualified)
             .storeBit(src.claimed);
     },
@@ -115,6 +117,7 @@ export const participantEntryValue: DictionaryValue<ParticipantEntry> = {
             lichessIdHash: src.loadUintBig(256),
             buyInPaid: src.loadCoins(),
             scorePoints: src.loadUint(32),
+            scoreReported: src.loadBit(),
             disqualified: src.loadBit(),
             claimed: src.loadBit(),
         };
@@ -123,6 +126,18 @@ export const participantEntryValue: DictionaryValue<ParticipantEntry> = {
 
 export function parseParticipants(dict: Cell | null): Dictionary<Address, ParticipantEntry> {
     return Dictionary.loadDirect(Dictionary.Keys.Address(), participantEntryValue, dict);
+}
+
+/**
+ * `map<address, uint32>` — the score table the oracle submits, one chunk at a time.
+ * Same 267-bit address key as the participant registry.
+ */
+export function buildScoresDict(scores: [Address, number][]): Dictionary<Address, number> {
+    const dict = Dictionary.empty(Dictionary.Keys.Address(), Dictionary.Values.Uint(32));
+    for (const [player, points] of scores) {
+        dict.set(player, points);
+    }
+    return dict;
 }
 
 export function joinPermitToCell(permit: JoinPermit): Cell {

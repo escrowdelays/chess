@@ -9,7 +9,7 @@ import {
     SendMode,
 } from '@ton/core';
 import { PoolOpcodes } from './pool-opcodes';
-import { parseParticipants } from './pool-config';
+import { buildScoresDict, parseParticipants } from './pool-config';
 
 /** The three fields that determine a pool's address. */
 export type PoolIdentity = {
@@ -28,7 +28,11 @@ export function buildInitialPoolStorage(identity: PoolIdentity): Cell {
         .storeAddress(null) // poolJettonWallet, learned via TEP-89 discovery
         .storeCoins(0) // pot
         .storeCoins(0) // sponsorDeposited
+        .storeCoins(0) // finalPot, frozen when the pool is finalized
         .storeUint(0, 8) // participantCount
+        .storeUint(0, 8) // disqualifiedCount
+        .storeUint(0, 8) // scoredCount
+        .storeUint(0, 8) // unclaimedShares
         .storeUint(0, 32) // totalScorePoints
         .storeUint(0, 32) // quarantineUntil
         .storeUint(0, 32) // resultsPublishedAt
@@ -50,8 +54,12 @@ export function buildInitialPoolStorage(identity: PoolIdentity): Cell {
 export type PoolStateReply = {
     state: number;
     participantCount: number;
+    disqualifiedCount: number;
+    scoredCount: number;
+    unclaimedShares: number;
     pot: bigint;
     sponsorDeposited: bigint;
+    finalPot: bigint;
     totalScorePoints: number;
     quarantineUntil: number;
     resultsPublishedAt: number;
@@ -67,6 +75,7 @@ export type ParticipantReply = {
     lichessIdHash: bigint;
     buyInPaid: bigint;
     scorePoints: number;
+    scoreReported: boolean;
     disqualified: boolean;
     claimed: boolean;
 };
@@ -121,13 +130,55 @@ export class ChallengePool implements Contract {
         });
     }
 
+    /**
+     * Oracle only: one chunk of the final table. Send as many as the roster needs and mark
+     * the last one `isFinal` — that is the chunk that starts the quarantine.
+     */
+    async sendSubmitResults(
+        provider: ContractProvider,
+        via: Sender,
+        opts: { value: bigint; scores: [Address, number][]; isFinal: boolean; queryId?: bigint },
+    ) {
+        await provider.internal(via, {
+            value: opts.value,
+            sendMode: SendMode.PAY_GAS_SEPARATELY,
+            body: beginCell()
+                .storeUint(PoolOpcodes.SUBMIT_RESULTS, 32)
+                .storeUint(opts.queryId ?? 0n, 64)
+                .storeDict(buildScoresDict(opts.scores))
+                .storeBit(opts.isFinal)
+                .endCell(),
+        });
+    }
+
+    /** Oracle only, quarantine only. */
+    async sendDisqualify(
+        provider: ContractProvider,
+        via: Sender,
+        opts: { value: bigint; player: Address; queryId?: bigint },
+    ) {
+        await provider.internal(via, {
+            value: opts.value,
+            sendMode: SendMode.PAY_GAS_SEPARATELY,
+            body: beginCell()
+                .storeUint(PoolOpcodes.DISQUALIFY_PLAYER, 32)
+                .storeUint(opts.queryId ?? 0n, 64)
+                .storeAddress(opts.player)
+                .endCell(),
+        });
+    }
+
     async getPoolState(provider: ContractProvider): Promise<PoolStateReply> {
         const { stack } = await provider.get('get_pool_state', []);
         return {
             state: stack.readNumber(),
             participantCount: stack.readNumber(),
+            disqualifiedCount: stack.readNumber(),
+            scoredCount: stack.readNumber(),
+            unclaimedShares: stack.readNumber(),
             pot: stack.readBigNumber(),
             sponsorDeposited: stack.readBigNumber(),
+            finalPot: stack.readBigNumber(),
             totalScorePoints: stack.readNumber(),
             quarantineUntil: stack.readNumber(),
             resultsPublishedAt: stack.readNumber(),
@@ -153,6 +204,7 @@ export class ChallengePool implements Contract {
             lichessIdHash: stack.readBigNumber(),
             buyInPaid: stack.readBigNumber(),
             scorePoints: stack.readNumber(),
+            scoreReported: stack.readBoolean(),
             disqualified: stack.readBoolean(),
             claimed: stack.readBoolean(),
         };

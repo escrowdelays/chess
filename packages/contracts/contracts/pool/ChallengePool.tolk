@@ -1,9 +1,6 @@
 // Challenge Pool — one asynchronous tournament held over public Lichess matchmaking.
-// See docs/SPEC.md for the mechanics; this file implements stage 1 of docs/ROADMAP.md:
-// creation, deposits, the time-driven transitions out of Registration, and refunds.
-//
-// Publishing the score, quarantine and proportional payouts land in stage 2. The states
-// they use already exist here so that the state machine is complete from day one.
+// See docs/SPEC.md for the mechanics: creation, deposits, the time-driven transitions,
+// the score the oracle publishes, quarantine, and shares proportional to score points.
 
 import "../shared/jetton-messages"
 import "errors"
@@ -21,6 +18,8 @@ type AllowedMessageToPool =
     | PokeState
     | CancelPool
     | Claim
+    | SubmitResults
+    | DisqualifyPlayer
     | TransferNotificationForRecipient
     | ResponseWalletAddress
 
@@ -282,6 +281,7 @@ fun onInternalMessage(in: InMessage) {
                 lichessIdHash: permit.lichessIdHash,
                 buyInPaid: msg.jettonAmount,
                 scorePoints: 0,
+                scoreReported: false,
                 disqualified: false,
                 claimed: false,
             });
@@ -324,8 +324,122 @@ fun onInternalMessage(in: InMessage) {
                 return;
             }
 
-            // Quarantine -> Finalized arrives with the payout logic in stage 2.
+            if (storage.state == STATE_QUARANTINE) {
+                assert (nowAt >= runtime.quarantineUntil) throw ERR_TOO_EARLY;
+
+                var finalized = runtime;
+                // Freeze the two numbers every share is computed from. `pot` cannot serve as
+                // the divisor's partner because it shrinks with every claim, and the count
+                // of outstanding shares tells the creator's sweep when nobody is owed
+                // anything anymore.
+                finalized.finalPot = finalized.pot;
+                finalized.unclaimedShares = finalized.totalScorePoints > 0
+                    ? finalized.scoredCount
+                    : finalized.participantCount - finalized.disqualifiedCount;
+
+                storage.runtime = finalized.toCell();
+                storage.state = STATE_FINALIZED;
+                storage.save();
+                return;
+            }
+
             throw ERR_WRONG_STATE;
+        }
+
+        SubmitResults => {
+            var storage = PoolStorage.load();
+            assert (storage.state != STATE_UNINITIALIZED) throw ERR_NOT_INITIALIZED;
+
+            val config = storage.config!.load();
+            val oracle = config.oracle.load();
+            assert (in.senderAddress == oracle.oracleAddress) throw ERR_NOT_FROM_ORACLE;
+            // Before endsAt there is nothing to report, and once the pool has moved on the
+            // report is void: a score arriving after the pool self-cancelled must not
+            // resurrect it. The one race left is benign — an oracle that reports late but
+            // before anyone pokes is still accepted, which is better than losing the report.
+            assert (storage.state == STATE_AWAITING_RESULTS) throw ERR_WRONG_STATE;
+
+            var runtime = storage.runtime.load();
+            val rules = config.gameRules.load();
+            val maxScorePoints = rules.gameLimit * SCORE_POINTS_WIN;
+
+            var cursor = msg.scores.findFirst();
+            while (cursor.isFound) {
+                val player = cursor.getKey();
+                val points = cursor.loadValue();
+
+                // An address nobody in this pool holds means the report was built against
+                // the wrong roster, so the whole chunk goes. Skipping the line quietly
+                // would mean accepting a table we already know to be wrong.
+                val found = storage.participants.get(player);
+                assert (found.isFound) throw ERR_UNKNOWN_PARTICIPANT;
+
+                var entry = found.loadValue();
+                assert (!entry.scoreReported) throw ERR_SCORE_ALREADY_SET;
+                // A score above two points per game is impossible under the pool's own
+                // rules, so it is a bug in the oracle rather than a result.
+                assert (points <= maxScorePoints) throw ERR_SCORE_TOO_HIGH;
+
+                entry.scorePoints = points;
+                entry.scoreReported = true;
+                storage.participants.set(player, entry);
+
+                runtime.totalScorePoints += points;
+                if (points > 0) {
+                    runtime.scoredCount += 1;
+                }
+
+                cursor = msg.scores.iterateNext(cursor);
+            }
+
+            // Participants left out of the report keep their zero: not playing is a legal
+            // outcome, and it costs the buy-in rather than the right to be paid.
+            if (msg.isFinal) {
+                val nowAt = blockchain.now();
+                runtime.resultsPublishedAt = nowAt;
+                runtime.quarantineUntil = nowAt + config.quarantinePeriod;
+                storage.state = STATE_QUARANTINE;
+            }
+            // Until then the report is unfinished: if the oracle abandons it halfway, the
+            // pool is still in AwaitingResults and oracleDeadline unwinds it.
+
+            storage.runtime = runtime.toCell();
+            storage.save();
+        }
+
+        DisqualifyPlayer => {
+            var storage = PoolStorage.load();
+            assert (storage.state != STATE_UNINITIALIZED) throw ERR_NOT_INITIALIZED;
+
+            val config = storage.config!.load();
+            val oracle = config.oracle.load();
+            assert (in.senderAddress == oracle.oracleAddress) throw ERR_NOT_FROM_ORACLE;
+            // Quarantine and nowhere else. Earlier there is no score to void; later somebody
+            // may already have been paid, and taking a share back is not possible.
+            assert (storage.state == STATE_QUARANTINE) throw ERR_WRONG_STATE;
+
+            val found = storage.participants.get(msg.playerAddress);
+            assert (found.isFound) throw ERR_UNKNOWN_PARTICIPANT;
+
+            var entry = found.loadValue();
+            assert (!entry.disqualified) throw ERR_ALREADY_DISQUALIFIED;
+
+            var runtime = storage.runtime.load();
+            runtime.totalScorePoints -= entry.scorePoints;
+            if (entry.scorePoints > 0) {
+                runtime.scoredCount -= 1;
+            }
+            runtime.disqualifiedCount += 1;
+
+            // The buy-in stays in the pot. Nothing is transferred anywhere: the honest
+            // players' shares grow by exactly what the cheater paid in, because the same
+            // pot is now divided by fewer points.
+            entry.scorePoints = 0;
+            entry.disqualified = true;
+            storage.participants.set(msg.playerAddress, entry);
+
+            storage.runtime = runtime.toCell();
+            storage.save();
         }
 
         CancelPool => {
@@ -344,30 +458,79 @@ fun onInternalMessage(in: InMessage) {
 
         Claim => {
             var storage = PoolStorage.load();
-            // Stage 1 only knows how to unwind. Claiming a share of the pot in Finalized
-            // arrives together with the payout formula in stage 2.
-            assert (storage.state == STATE_CANCELLED) throw ERR_WRONG_STATE;
+            // The only two states that pay. Registration, Running, AwaitingResults and
+            // Quarantine all hold the money: quarantine exists precisely so that a score
+            // can be published without the money moving yet.
+            assert (storage.state == STATE_CANCELLED || storage.state == STATE_FINALIZED) throw ERR_WRONG_STATE;
 
             var runtime = storage.runtime.load();
             val claimant = in.senderAddress;
             var amount: coins = 0;
 
-            // The creator may also be a participant, so both refunds are summed rather
-            // than treated as alternatives.
-            if (claimant == storage.creatorAddress) {
-                if (!runtime.sponsorClaimed) {
-                    amount += runtime.sponsorDeposited;
-                    runtime.sponsorClaimed = true;
-                }
-            }
-
             val found = storage.participants.get(claimant);
-            if (found.isFound) {
-                var entry = found.loadValue();
-                if (!entry.claimed) {
-                    amount += entry.buyInPaid;
-                    entry.claimed = true;
-                    storage.participants.set(claimant, entry);
+
+            if (storage.state == STATE_CANCELLED) {
+                // The creator may also be a participant, so both refunds are summed rather
+                // than treated as alternatives.
+                if (claimant == storage.creatorAddress) {
+                    if (!runtime.sponsorClaimed) {
+                        amount += runtime.sponsorDeposited;
+                        runtime.sponsorClaimed = true;
+                    }
+                }
+
+                if (found.isFound) {
+                    var entry = found.loadValue();
+                    if (!entry.claimed) {
+                        amount += entry.buyInPaid;
+                        entry.claimed = true;
+                        storage.participants.set(claimant, entry);
+                    }
+                }
+            } else {
+                if (found.isFound) {
+                    var entry = found.loadValue();
+                    if (!entry.claimed && !entry.disqualified) {
+                        if (runtime.totalScorePoints == 0) {
+                            // Nobody scored, so there is nothing to divide proportionally:
+                            // every honest participant takes back what they paid. This branch
+                            // is checked before the formula, never inside it, because the
+                            // formula would divide by zero.
+                            amount += entry.buyInPaid;
+                            entry.claimed = true;
+                            runtime.unclaimedShares -= 1;
+                            storage.participants.set(claimant, entry);
+                        } else if (entry.scorePoints > 0) {
+                            // §4 of the spec: every point is worth the same, floor(Pot × SP / totalSP).
+                            amount += mulDivFloor(runtime.finalPot, entry.scorePoints, runtime.totalScorePoints);
+                            entry.claimed = true;
+                            runtime.unclaimedShares -= 1;
+                            storage.participants.set(claimant, entry);
+                        }
+                        // A participant who scored nothing while others did has a share of
+                        // zero and nothing to claim: the buy-in stays in the pot.
+                    }
+                }
+
+                if (claimant == storage.creatorAddress) {
+                    if (!runtime.sponsorClaimed && runtime.totalScorePoints == 0) {
+                        // What the honest participants' refunds leave behind: the sponsor
+                        // deposit plus the buy-in of everyone disqualified. Closed form
+                        // rather than a scan, because every participant paid the same buy-in
+                        // by construction — an unequal one is refunded on arrival.
+                        val config = storage.config!.load();
+                        amount += runtime.sponsorDeposited + config.buyIn * runtime.disqualifiedCount;
+                        runtime.sponsorClaimed = true;
+                    }
+
+                    if (runtime.unclaimedShares == 0) {
+                        // Nobody is owed a share anymore, so what is left is the remainder of
+                        // the floor division — under one minimal unit per participant. Only
+                        // then: sweeping earlier would take money that still belongs to
+                        // someone. An assignment rather than an addition because this is the
+                        // whole of the rest, including anything counted above.
+                        amount = runtime.pot;
+                    }
                 }
             }
 
@@ -396,8 +559,12 @@ fun onInternalMessage(in: InMessage) {
 struct PoolStateReply {
     state: uint8
     participantCount: uint8
+    disqualifiedCount: uint8
+    scoredCount: uint8
+    unclaimedShares: uint8
     pot: coins
     sponsorDeposited: coins
+    finalPot: coins
     totalScorePoints: uint32
     quarantineUntil: uint32
     resultsPublishedAt: uint32
@@ -415,8 +582,12 @@ get fun get_pool_state(): PoolStateReply {
     return {
         state: storage.state,
         participantCount: runtime.participantCount,
+        disqualifiedCount: runtime.disqualifiedCount,
+        scoredCount: runtime.scoredCount,
+        unclaimedShares: runtime.unclaimedShares,
         pot: runtime.pot,
         sponsorDeposited: runtime.sponsorDeposited,
+        finalPot: runtime.finalPot,
         totalScorePoints: runtime.totalScorePoints,
         quarantineUntil: runtime.quarantineUntil,
         resultsPublishedAt: runtime.resultsPublishedAt,
@@ -439,6 +610,7 @@ struct ParticipantReply {
     lichessIdHash: uint256
     buyInPaid: coins
     scorePoints: uint32
+    scoreReported: bool
     disqualified: bool
     claimed: bool
 }
@@ -453,6 +625,7 @@ get fun get_participant(playerAddress: address): ParticipantReply {
             lichessIdHash: 0,
             buyInPaid: 0,
             scorePoints: 0,
+            scoreReported: false,
             disqualified: false,
             claimed: false,
         }
@@ -464,6 +637,7 @@ get fun get_participant(playerAddress: address): ParticipantReply {
         lichessIdHash: entry.lichessIdHash,
         buyInPaid: entry.buyInPaid,
         scorePoints: entry.scorePoints,
+        scoreReported: entry.scoreReported,
         disqualified: entry.disqualified,
         claimed: entry.claimed,
     }

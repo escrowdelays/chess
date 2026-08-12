@@ -56,6 +56,27 @@ struct (0x1a5c0004) Claim {
     queryId: uint64
 }
 
+/// Oracle -> pool, one chunk of the final table.
+///
+/// A roster of 255 cannot travel inline: a cell holds 1023 bits and one line costs 267 bits
+/// of address plus 32 of score, so three lines fill the root. Hence a dictionary in a ref,
+/// and hence chunks — the oracle sends as many messages as it likes and closes the report
+/// with `isFinal`. Because the pool walks the chunk rather than the roster, the oracle picks
+/// the size and the gas a report costs is bounded by the sender.
+struct (0x1a5c0005) SubmitResults {
+    queryId: uint64
+    scores: map<address, uint32>    // 1 + ref
+    isFinal: bool                   // the chunk that closes the report and starts quarantine
+}
+
+/// Oracle -> pool, during quarantine only: Lichess flagged the account as a ToS violation.
+/// Voids the score; the buy-in stays in the pot, which is what makes cheating expensive for
+/// the cheater and profitable for everyone else.
+struct (0x1a5c0006) DisqualifyPlayer {
+    queryId: uint64
+    playerAddress: address
+}
+
 // --- jetton transfer forward payloads ---
 
 /// What the oracle signs to let a player in. Signed off-chain, so joining costs one
