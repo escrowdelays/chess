@@ -7,11 +7,17 @@ import { PoolFactory } from '../wrappers/PoolFactory';
 /**
  * Deploys the factory that every Challenge Pool is created from.
  *
- * Two inputs are asked for rather than hardcoded, because getting either wrong is
+ * The three inputs are asked for rather than hardcoded, because getting any of them wrong is
  * expensive: the jetton master pins the currency all pools will settle in, and the oracle
- * key is what pool entry permits are checked against.
+ * address and key are what results and pool entry permits are checked against. Take both from
+ * `GET /health` of a running oracle rather than deriving them by hand — a mismatch surfaces
+ * only when a pool refuses its score and cancels on `oracleDeadline`.
+ *
+ * They can also be passed positionally, which is what makes the deployment reproducible:
+ *
+ *   blueprint run deployPoolFactory --testnet --mnemonic <jettonMaster> <oracleAddress> <key>
  */
-export async function run(provider: NetworkProvider) {
+export async function run(provider: NetworkProvider, args: string[] = []) {
     const ui = provider.ui();
     const admin = provider.sender().address!;
 
@@ -19,12 +25,13 @@ export async function run(provider: NetworkProvider) {
     const factoryCode = await compile('PoolFactory');
 
     const jettonMasterAddress = Address.parse(
-        await ui.input('Jetton master address (the tUSDT master from deployTestUsdt)'),
+        args[0] ?? (await ui.input('Jetton master address (the tUSDT master from deployTestUsdt)')),
     );
 
-    const oracleAddress = Address.parse(await ui.input('Oracle wallet address (reports results on chain)'));
-    const oracleMnemonic = await ui.input('Oracle mnemonic (24 words, used only to derive its public key)');
-    const oracleKeys = await mnemonicToPrivateKey(oracleMnemonic.trim().split(/\s+/));
+    const oracleAddress = Address.parse(args[1] ?? (await ui.input('Oracle wallet address (reports results on chain)')));
+    const oraclePublicKey = await resolveOraclePublicKey(
+        args[2] ?? (await ui.input('Oracle public key (the oraclePublicKey of GET /health) or its 24-word mnemonic')),
+    );
 
     // Testnet keeps this at zero so a demo does not take three days. A mainnet deployment
     // must use 72 hours: Lichess asks for that much before paying out on a result its
@@ -40,7 +47,7 @@ export async function run(provider: NetworkProvider) {
                 minQuarantinePeriod,
                 oracle: {
                     oracleAddress,
-                    oraclePublicKey: BigInt('0x' + oracleKeys.publicKey.toString('hex')),
+                    oraclePublicKey: BigInt('0x' + oraclePublicKey.toString('hex')),
                 },
                 poolCode,
             },
@@ -55,5 +62,27 @@ export async function run(provider: NetworkProvider) {
     ui.write(`Admin: ${admin.toString()}`);
     ui.write(`Jetton master: ${jettonMasterAddress.toString()}`);
     ui.write(`Oracle: ${oracleAddress.toString()}`);
+    ui.write(`Oracle public key: ${oraclePublicKey.toString('hex')}`);
     ui.write(`Minimum quarantine: ${minQuarantinePeriod} seconds`);
+}
+
+/**
+ * The factory stores the key, not the mnemonic, so the hex form is what this really wants —
+ * and it is what the oracle publishes. The mnemonic is still accepted so that a deployment
+ * done before the oracle is reachable is not blocked, but it should be the exception: a secret
+ * passed on a command line ends up in shell history and in the process list.
+ */
+async function resolveOraclePublicKey(input: string): Promise<Buffer> {
+    const trimmed = input.trim();
+    if (/^(0x)?[0-9a-f]{64}$/i.test(trimmed)) {
+        return Buffer.from(trimmed.replace(/^0x/, ''), 'hex');
+    }
+
+    const words = trimmed.split(/\s+/).filter((word) => word.length > 0);
+    if (words.length !== 24) {
+        throw new Error(
+            `Expected a 64-character hex public key or a 24-word mnemonic, got ${words.length} word(s)`,
+        );
+    }
+    return (await mnemonicToPrivateKey(words)).publicKey;
 }
