@@ -66,6 +66,25 @@ describe('the account binding table', () => {
         }
     });
 
+    // Same file, same collision as the seat ledger's: two players coming back from Lichess at
+    // once each write this table, and a shared temporary name made the second write fail.
+    it('saves bindings written in the same moment, without one write undoing another', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'chesscrow-links-'));
+        const path = join(directory, 'links.json');
+
+        try {
+            const store = await FileLinkStore.open(path);
+            const accounts = ['alice', 'bob', 'carol', 'dave', 'erin'];
+
+            await Promise.all(accounts.map((lichessId, index) => store.save(linkOf(addressOf(index + 1), lichessId))));
+
+            expect(await store.list()).toHaveLength(accounts.length);
+            expect(JSON.parse(await readFile(path, 'utf8'))).toHaveLength(accounts.length);
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('starts empty when the file does not exist yet', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'chesscrow-links-'));
         try {

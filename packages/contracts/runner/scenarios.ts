@@ -17,7 +17,8 @@ import {
     shareOf,
     type OpenPool,
 } from './pool';
-import { ServiceRefusal } from './services';
+import { readAgain } from './retry';
+import { oracleNeverGotToDecide, ServiceRefusal } from './services';
 
 /**
  * What a run can be.
@@ -59,7 +60,7 @@ export const scenarios: Scenario[] = [
     {
         name: 'happy',
         what: 'two players, a score, a quarantine of zero, and the pot paid out to the last unit',
-        minutes: 13,
+        minutes: 12,
         run: async (runner) => {
             const [creator, challenger] = await seatsFor(runner, 2, NEEDS_TON);
             const pool = await createPool(runner, creator, {
@@ -189,7 +190,7 @@ export const scenarios: Scenario[] = [
     {
         name: 'shortfall',
         what: 'a pool that nobody fills, cancelling itself and handing the buy-ins back',
-        minutes: 10,
+        minutes: 6,
         run: async (runner) => {
             const [creator, challenger] = await seatsFor(runner, 2, NEEDS_TON);
             // Room for three and only two will come. Nothing about the run says so in advance;
@@ -216,7 +217,7 @@ export const scenarios: Scenario[] = [
                 untilAfter(pool.terms.startsAt, 5 * 60_000),
             );
             check(
-                'a pool two short of its minimum cancelled itself rather than starting',
+                'a pool one short of its minimum cancelled itself rather than starting',
                 cancelled.state === PoolState.CANCELLED,
                 `${cancelled.participantCount} of ${pool.terms.minParticipants} needed`,
             );
@@ -426,7 +427,12 @@ async function awaitScore(runner: Runner, pool: OpenPool, expected: Record<strin
     // The chain is the authority on what was paid; this is the oracle explaining itself, and it
     // is the only place that says why a game was thrown away.
     if (runner.config.oracleAdminToken) {
-        const report = await runner.oracle.results(pool.address);
+        const report = await readAgain(
+            "the oracle's own account of the score",
+            () => runner.oracle.results(pool.address),
+            120_000,
+            oracleNeverGotToDecide,
+        );
         for (const line of report.scores) {
             const rejected = Object.entries(line.rejected)
                 .map(([reason, count]) => `${count} ${reason}`)

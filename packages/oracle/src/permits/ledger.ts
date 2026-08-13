@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readFile } from 'node:fs/promises';
+
+import { JsonFile } from '../json-file';
 
 /**
  * What the oracle promised, and to whom.
@@ -63,13 +64,13 @@ export class MemorySeatLedger implements SeatLedger {
     protected async persist(): Promise<void> {}
 }
 
-/** Same store with a JSON file behind it; see `FileLinkStore` for the write-then-rename. */
+/** Same store with a JSON file behind it; see `JsonFile` for how the file is replaced. */
 export class FileSeatLedger extends MemorySeatLedger {
-    private constructor(
-        private readonly path: string,
-        initial: SeatRecord[],
-    ) {
+    private readonly file: JsonFile<SeatRecord[]>;
+
+    private constructor(path: string, initial: SeatRecord[]) {
         super(initial);
+        this.file = new JsonFile(path);
     }
 
     static async open(path: string): Promise<FileSeatLedger> {
@@ -89,10 +90,7 @@ export class FileSeatLedger extends MemorySeatLedger {
     }
 
     protected override async persist(): Promise<void> {
-        await mkdir(dirname(this.path), { recursive: true });
-        const temporary = `${this.path}.tmp`;
-        await writeFile(temporary, `${JSON.stringify(this.all(), null, 2)}\n`, 'utf8');
-        await rename(temporary, this.path);
+        await this.file.write(() => this.all());
     }
 }
 

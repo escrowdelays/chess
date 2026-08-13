@@ -1,3 +1,7 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { Address, Cell } from '@ton/core';
 import { keyPairFromSeed, signVerify } from '@ton/crypto';
 
@@ -5,7 +9,7 @@ import { PoolState } from '../src/chain/contract-wrappers';
 import { ErrorCode } from '../src/errors';
 import { LinkingService } from '../src/links/service';
 import { MemoryLinkStore } from '../src/links/store';
-import { MemorySeatLedger } from '../src/permits/ledger';
+import { FileSeatLedger, MemorySeatLedger, type SeatRecord } from '../src/permits/ledger';
 import { lichessIdHash } from '../src/permits/lichess-id';
 import { PermitService } from '../src/permits/service';
 import { DAY_SECONDS } from '../src/rating/anchor';
@@ -269,6 +273,53 @@ describe('the dry run behind the join button', () => {
 
         await expect(permits.decide({ tonAddress: PLAYER, poolAddress: addressOf(99) })).rejects.toMatchObject({
             code: ErrorCode.POOL_NOT_FOUND,
+        });
+    });
+});
+
+describe('the file behind the seat ledger', () => {
+    const seatOf = (wallet: number, lichessId: string): SeatRecord => ({
+        poolAddress: POOL.toRawString(),
+        tonAddress: addressOf(wallet).toRawString(),
+        lichessId,
+        username: lichessId,
+        issuedAt: NOW + wallet,
+    });
+
+    const inTemporaryDirectory = async (body: (path: string) => Promise<void>): Promise<void> => {
+        const directory = await mkdtemp(join(tmpdir(), 'chesscrow-seats-'));
+        try {
+            await body(join(directory, 'seats.json'));
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    };
+
+    it('survives a restart', async () => {
+        await inTemporaryDirectory(async (path) => {
+            const ledger = await FileSeatLedger.open(path);
+            await ledger.record(seatOf(1, 'alice'));
+
+            const reopened = await FileSeatLedger.open(path);
+            expect(await reopened.seatsOf(POOL.toRawString())).toMatchObject([{ lichessId: 'alice' }]);
+        });
+    });
+
+    // A pool filling up is several players joining at once, and each permit writes this file.
+    // With one temporary name shared by every write, the second rename found its file already
+    // moved and threw `ENOENT` — which reached the player as HTTP 500 instead of a permit, after
+    // the other player in the same pool had already paid in.
+    it('records seats promised in the same moment, without one write undoing another', async () => {
+        await inTemporaryDirectory(async (path) => {
+            const ledger = await FileSeatLedger.open(path);
+            const players = ['alice', 'bob', 'carol', 'dave', 'erin'];
+
+            await Promise.all(players.map((lichessId, index) => ledger.record(seatOf(index + 1, lichessId))));
+
+            expect(await ledger.seatsOf(POOL.toRawString())).toHaveLength(players.length);
+            // And the file, not just the memory in front of it: the last writer to rename decides
+            // what a restart sees, so a stale snapshot winning that race loses a seat.
+            expect(JSON.parse(await readFile(path, 'utf8'))).toHaveLength(players.length);
         });
     });
 });

@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readFile } from 'node:fs/promises';
+
+import { JsonFile } from '../json-file';
 
 /**
  * One binding between a TON wallet and a Lichess account.
@@ -97,15 +98,14 @@ export class MemoryLinkStore implements LinkStore {
  * linked their account yesterday should not have to log into Lichess again because the service
  * was redeployed — and a table that holds one row per participant does not need a database.
  *
- * Writes go to a temporary file and are renamed into place, so a crash mid-write leaves the
- * previous file intact instead of a truncated one.
+ * Writes go through `JsonFile`: one at a time, and into place rather than over the live file.
  */
 export class FileLinkStore extends MemoryLinkStore {
-    private constructor(
-        private readonly path: string,
-        initial: AccountLink[],
-    ) {
+    private readonly file: JsonFile<AccountLink[]>;
+
+    private constructor(path: string, initial: AccountLink[]) {
         super(initial);
+        this.file = new JsonFile(path);
     }
 
     static async open(path: string): Promise<FileLinkStore> {
@@ -126,10 +126,6 @@ export class FileLinkStore extends MemoryLinkStore {
     }
 
     protected override async persist(): Promise<void> {
-        const links = await this.list();
-        await mkdir(dirname(this.path), { recursive: true });
-        const temporary = `${this.path}.tmp`;
-        await writeFile(temporary, `${JSON.stringify(links, null, 2)}\n`, 'utf8');
-        await rename(temporary, this.path);
+        await this.file.write(() => this.list());
     }
 }

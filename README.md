@@ -79,7 +79,7 @@ packages/mock-lichess/ подставка вместо Lichess для прого
 ```bash
 npm install                  # из корня: это npm-workspace
 npm run test:contracts       # 104 теста на контракты
-npm run test:oracle          # 159 тестов на оракул, без сети
+npm run test:oracle          # 166 тестов на оракул, без сети
 npm run test:web             # 61 тест на веб, без DOM и без сети
 npm run test:mock            # 16 тестов на стенд вместо Lichess
 ```
@@ -173,7 +173,7 @@ npm run play --workspace @chesscrow/contracts -- quarantine
 | 3 | Lichess OAuth и связка аккаунтов | готово |
 | 4 | Сбор партий и расчёт очков | готово |
 | 5 | Веб-интерфейс | готово |
-| 6 | Интеграция в testnet | сквозной прогон пройден, Lichess пока подменён стендом |
+| 6 | Интеграция в testnet | готово; Lichess пока подменён стендом |
 | 7 | Демо-прогон | стенд и прогонщик готовы, остался сам сценарий показа |
 
 Подробный план, разбиение по трекам и накопленные грабли —

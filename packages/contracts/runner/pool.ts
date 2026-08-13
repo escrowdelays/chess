@@ -10,6 +10,8 @@ import { TestUsdtWallet } from '../wrappers/TestUsdtWallet';
 import type { Actor } from './actor';
 import type { Runner } from './context';
 import { at, check, log, sleep, tokens } from './log';
+import { readAgain } from './retry';
+import { oracleNeverGotToDecide } from './services';
 
 /**
  * The five things anybody does to a pool, done from a key file instead of a wallet app.
@@ -150,7 +152,15 @@ export async function joinPool(
     log.step(`${actor.name} enters as ${lichessUsername}`);
     await runner.oracle.linkAccount(actor.address, lichessUsername);
 
-    const permit = await runner.oracle.permit(pool.address, actor.address);
+    // The oracle reads the pool's rules off the chain before it signs anything, so its endpoint
+    // is as exposed to a Toncenter outage as the runner's own reads are — and a burst there used
+    // to end a run at its most expensive moment: after the other player had already paid in.
+    const permit = await readAgain(
+        `a permit for ${lichessUsername}`,
+        () => runner.oracle.permit(pool.address, actor.address),
+        120_000,
+        oracleNeverGotToDecide,
+    );
     check(
         `the oracle signed a permit for ${lichessUsername}`,
         BigInt(permit.buyIn) === pool.terms.buyIn,

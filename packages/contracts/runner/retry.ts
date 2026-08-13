@@ -12,7 +12,12 @@ import { log, sleep } from './log';
  * The budget is a length of time and not a count of attempts, because what has to be outlasted
  * is an outage, and an outage has a duration.
  */
-export async function readAgain<T>(what: string, run: () => Promise<T>, forMs = 120_000): Promise<T> {
+export async function readAgain<T>(
+    what: string,
+    run: () => Promise<T>,
+    forMs = 120_000,
+    worthRepeating: (error: unknown) => boolean = () => true,
+): Promise<T> {
     const until = Date.now() + forMs;
     let attempt = 0;
     let last: unknown;
@@ -21,6 +26,9 @@ export async function readAgain<T>(what: string, run: () => Promise<T>, forMs = 
         try {
             return await run();
         } catch (cause) {
+            if (!worthRepeating(cause)) {
+                throw cause;
+            }
             last = cause;
             attempt += 1;
             // Long enough to outlast a rate limit, short enough that a poll stays a poll.

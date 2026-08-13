@@ -21,6 +21,19 @@ export class ServiceRefusal extends Error {
     }
 }
 
+/**
+ * The one refusal that is not a verdict.
+ *
+ * Every other code the oracle answers with is a decision it made and stands by — the `refusals`
+ * scenario exists to get seven of them and believe each one — so repeating the request would be
+ * asking a question that has already been answered. `CHAIN_UNAVAILABLE` says the opposite: the
+ * oracle never got as far as deciding, because Toncenter dropped its read of the pool. Nothing
+ * was judged and nothing moved, so it is a failed read wearing an HTTP status, and failed reads
+ * are repeated here.
+ */
+export const oracleNeverGotToDecide = (error: unknown): boolean =>
+    error instanceof ServiceRefusal && error.code === 'CHAIN_UNAVAILABLE';
+
 export type IssuedPermit = {
     payload: string;
     validUntil: number;
