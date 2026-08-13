@@ -1,6 +1,7 @@
 import { Address } from '@ton/core';
 
 import { PoolState } from '../chain/contract-wrappers';
+import { OracleError } from '../errors';
 import type { PoolReader } from '../chain/pool-reader';
 import type { Logger } from '../logger';
 import type { SeatLedger } from '../permits/ledger';
@@ -94,7 +95,20 @@ export class PoolWatcher {
                 return;
             }
             if (pool.state === PoolState.QUARANTINE) {
+                // The re-check happens once, at the end, and not on every pass. Only the last
+                // verdict decides anything — a flag Lichess raises is not taken back — while
+                // asking on every pass would mean one request per participant per minute for as
+                // long as the quarantine runs, which over the 72 hours §3.4 asks for is tens of
+                // thousands of requests to a site that bans by IP for a dense stream.
+                if (now < pool.quarantineUntil) {
+                    return;
+                }
                 await this.deps.scoring.sweepQuarantine(address);
+                // And then the same poke a pool needs at `startsAt`, for the same reason: the
+                // quarantine has expired, the contract cannot notice that by itself, and the
+                // sender is paid nothing for telling it. Without this the score is public, the
+                // money is unlocked, and it waits for whoever happens to open the page.
+                await this.deps.scoring.wake(address);
                 return;
             }
             // A pool nobody woke up at `startsAt` is still taking registrations for a
@@ -107,8 +121,23 @@ export class PoolWatcher {
         } catch (error) {
             this.deps.logger.warn('pool watcher skipped a pool', {
                 pool: address.toString(),
-                error: String(error),
+                ...reasonOf(error),
             });
         }
     }
+}
+
+/**
+ * What went wrong, in enough detail to act on.
+ *
+ * `String(error)` keeps the class and the message and drops `details`, which is where an
+ * OracleError carries the cause it wrapped. Without it a read that failed and a send whose
+ * confirmation never arrived reach the log as the same line — and one of them means a message
+ * may already be on its way, so they call for opposite responses.
+ */
+function reasonOf(error: unknown): Record<string, unknown> {
+    if (error instanceof OracleError) {
+        return { error: error.code, message: error.message, ...error.details };
+    }
+    return { error: String(error) };
 }

@@ -106,6 +106,8 @@ export function participantsOf(entries: ParticipantInput[]): Dictionary<Address,
 export function poolSnapshot(input: {
     address?: Address;
     state?: number;
+    /** Left at zero it reads as a quarantine already over, which is how most tests want it. */
+    quarantineUntil?: number;
     config: PoolConfigInput;
     participants?: ParticipantInput[];
 }): PoolSnapshot {
@@ -114,6 +116,7 @@ export function poolSnapshot(input: {
         address: input.address ?? addressOf(7),
         state: input.state ?? PoolState.REGISTRATION,
         participantCount: participants.size,
+        quarantineUntil: input.quarantineUntil ?? 0,
         // Round-tripped through the parser on purpose: every test that touches a pool also
         // checks that the layout this service reads is the one it expects.
         config: parsePoolConfig(buildPoolConfigCell(input.config)),

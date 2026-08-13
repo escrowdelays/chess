@@ -9,6 +9,12 @@ export type PoolSnapshot = {
     address: Address;
     state: number;
     participantCount: number;
+    /**
+     * When the money unlocks; zero until the score closes. Taken from the pool rather than
+     * derived from `quarantinePeriod`, because the clock starts when the final chunk lands and
+     * only the contract knows when that was.
+     */
+    quarantineUntil: number;
     config: PoolConfigView;
     participants: Dictionary<Address, ParticipantEntry>;
 };
@@ -58,6 +64,7 @@ export class TonPoolReader implements PoolReader {
             address,
             state: state.state,
             participantCount: state.participantCount,
+            quarantineUntil: state.quarantineUntil,
             config,
             participants,
         };
@@ -79,7 +86,7 @@ export class TonPoolReader implements PoolReader {
                     pool: address.toString(),
                 });
             }
-            throw OracleError.upstream(ErrorCode.CHAIN_UNAVAILABLE, 'Could not reach the TON network', {
+            throw OracleError.upstream(ErrorCode.CHAIN_UNAVAILABLE, 'Could not read the pool over the TON network', {
                 cause: message.slice(0, 300),
             });
         }

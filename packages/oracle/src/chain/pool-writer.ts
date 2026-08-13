@@ -100,8 +100,8 @@ export class TonPoolWriter implements PoolWriter {
     }
 
     private async sendNow(run: (sender: ReturnType<typeof this.wallet.sender>) => Promise<void>): Promise<void> {
-        const before = await this.call(() => this.wallet.getSeqno());
-        await this.call(() => run(this.wallet.sender(this.secretKey)));
+        const before = await this.call('read', () => this.wallet.getSeqno());
+        await this.call('send', () => run(this.wallet.sender(this.secretKey)));
         await this.waitForSeqno(before + 1);
     }
 
@@ -112,7 +112,7 @@ export class TonPoolWriter implements PoolWriter {
     private async waitForSeqno(target: number): Promise<void> {
         for (let attempt = 0; attempt < this.options.confirmAttempts; attempt++) {
             await new Promise((resolve) => setTimeout(resolve, this.options.confirmIntervalMs));
-            const seqno = await this.call(() => this.wallet.getSeqno());
+            const seqno = await this.call('read', () => this.wallet.getSeqno());
             if (seqno >= target) {
                 return;
             }
@@ -124,13 +124,23 @@ export class TonPoolWriter implements PoolWriter {
         );
     }
 
-    private async call<T>(run: () => Promise<T>): Promise<T> {
+    /**
+     * Reading the wallet and sending from it fail the same way and mean opposite things: a read
+     * that failed has changed nothing, while a send that failed may have landed anyway and be
+     * waiting in the mempool. Reported as one message they are indistinguishable in a log, and
+     * the second one is the case where retrying blindly sends a message twice.
+     */
+    private async call<T>(stage: 'read' | 'send', run: () => Promise<T>): Promise<T> {
         try {
             return await run();
         } catch (cause) {
-            throw OracleError.upstream(ErrorCode.CHAIN_UNAVAILABLE, 'Could not reach the TON network', {
-                cause: String(cause).slice(0, 300),
-            });
+            throw OracleError.upstream(
+                ErrorCode.CHAIN_UNAVAILABLE,
+                stage === 'read'
+                    ? 'Could not read the oracle wallet over the TON network'
+                    : 'Could not send a message from the oracle wallet',
+                { cause: String(cause).slice(0, 300) },
+            );
         }
     }
 }

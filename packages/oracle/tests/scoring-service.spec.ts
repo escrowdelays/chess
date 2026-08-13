@@ -1,7 +1,7 @@
 import { Address } from '@ton/core';
 
 import { PoolState } from '../src/chain/contract-wrappers';
-import { ErrorCode } from '../src/errors';
+import { ErrorCode, OracleError } from '../src/errors';
 import { MemoryLinkStore } from '../src/links/store';
 import { silentLogger } from '../src/logger';
 import { MemorySeatLedger, type SeatRecord } from '../src/permits/ledger';
@@ -38,6 +38,7 @@ const CAROL = addressOf(3);
 
 type SetupOptions = {
     state?: number;
+    quarantineUntil?: number;
     participants?: ParticipantInput[];
     links?: { address: Address; lichessId: string }[];
     seats?: Partial<SeatRecord>[];
@@ -59,6 +60,7 @@ function setup(options: SetupOptions = {}) {
         poolSnapshot({
             address: POOL,
             state: options.state ?? PoolState.AWAITING_RESULTS,
+            quarantineUntil: options.quarantineUntil,
             participants,
             config: {
                 oracleAddress: options.oracleAddress ?? ORACLE_WALLET,
@@ -470,6 +472,93 @@ describe('the watcher', () => {
         expect(writer.chunks).toHaveLength(0);
     });
 
+    it('leaves a quarantine that is still running alone, without asking Lichess again', async () => {
+        // A flag Lichess raises is not taken back, so only the last look decides anything.
+        // Looking on every pass would ask about every participant every minute for as long as
+        // the quarantine lasts — days, at the 72 hours the specification asks for.
+        const { scoring, reader, writer, lichess, ledger } = setup({
+            state: PoolState.QUARANTINE,
+            quarantineUntil: NOW + 3_600,
+        });
+        await ledger.record({
+            poolAddress: POOL.toRawString(),
+            tonAddress: ALICE.toRawString(),
+            lichessId: 'alice',
+            username: 'alice',
+            issuedAt: STARTS_AT,
+        });
+
+        const watcher = new PoolWatcher(
+            { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
+            { intervalMs: 1_000, extraPools: [] },
+        );
+
+        await watcher.pass();
+
+        expect(lichess.calls).toHaveLength(0);
+        expect(writer.pokes).toHaveLength(0);
+        expect(writer.disqualifications).toHaveLength(0);
+    });
+
+    it('releases the money once the quarantine is over, after one last look at Lichess', async () => {
+        // Otherwise the score is public, the payouts are unlocked, and the pool waits in
+        // Quarantine for whoever happens to open its page — nobody is paid to poke it.
+        const { scoring, reader, writer, lichess, ledger } = setup({
+            state: PoolState.QUARANTINE,
+            quarantineUntil: NOW - 1,
+        });
+        lichess.addUser(blitzUser({ id: 'alice' }));
+        lichess.addUser(blitzUser({ id: 'bob' }));
+        await ledger.record({
+            poolAddress: POOL.toRawString(),
+            tonAddress: ALICE.toRawString(),
+            lichessId: 'alice',
+            username: 'alice',
+            issuedAt: STARTS_AT,
+        });
+
+        const watcher = new PoolWatcher(
+            { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
+            { intervalMs: 1_000, extraPools: [] },
+        );
+
+        await watcher.pass();
+
+        expect(lichess.calls).toEqual(['getUser:alice', 'getUser:bob']);
+        expect(writer.pokes).toEqual([POOL.toRawString()]);
+        expect(writer.disqualifications).toHaveLength(0);
+    });
+
+    it('disqualifies a cheater before it releases the money, not after', async () => {
+        const { scoring, reader, writer, lichess, ledger } = setup({
+            state: PoolState.QUARANTINE,
+            quarantineUntil: NOW - 1,
+        });
+        lichess.addUser(blitzUser({ id: 'alice', tosViolation: true }));
+        lichess.addUser(blitzUser({ id: 'bob' }));
+        await ledger.record({
+            poolAddress: POOL.toRawString(),
+            tonAddress: ALICE.toRawString(),
+            lichessId: 'alice',
+            username: 'alice',
+            issuedAt: STARTS_AT,
+        });
+        // The order is the whole point: a poke that arrives first finalizes the pool with the
+        // cheater's score still standing, and no message can take a payout back.
+        let disqualifiedByThen = -1;
+        writer.onPoke = () => void (disqualifiedByThen = writer.disqualifications.length);
+
+        const watcher = new PoolWatcher(
+            { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
+            { intervalMs: 1_000, extraPools: [] },
+        );
+
+        await watcher.pass();
+
+        expect(writer.disqualifications).toEqual([{ pool: POOL.toRawString(), player: ALICE.toRawString() }]);
+        expect(disqualifiedByThen).toBe(1);
+    });
+
     it('carries on after a pool it cannot reach', async () => {
         const { scoring, reader, writer, lichess, ledger, pool } = setup();
         lichess.addGames('alice', []);
@@ -492,5 +581,45 @@ describe('the watcher', () => {
         await watcher.pass();
 
         expect(writer.chunks).toHaveLength(1);
+    });
+
+    it('says why it skipped a pool, and not merely that it did', async () => {
+        // A pass that could not read and a send whose confirmation never arrived are the same
+        // sentence with the cause stripped off, and only one of them may already be in flight.
+        const { scoring, ledger } = setup();
+        await ledger.record({
+            poolAddress: POOL.toRawString(),
+            tonAddress: ALICE.toRawString(),
+            lichessId: 'alice',
+            username: 'alice',
+            issuedAt: STARTS_AT,
+        });
+        const warnings: { message: string; fields?: Record<string, unknown> }[] = [];
+
+        const watcher = new PoolWatcher(
+            {
+                reader: {
+                    read: async () => {
+                        throw OracleError.upstream(ErrorCode.CHAIN_UNAVAILABLE, 'Could not read the pool', {
+                            cause: 'Error: socket hang up',
+                        });
+                    },
+                },
+                scoring,
+                ledger,
+                now: () => NOW,
+                logger: { ...silentLogger, warn: (message, fields) => void warnings.push({ message, fields }) },
+            },
+            { intervalMs: 1_000, extraPools: [] },
+        );
+
+        await watcher.pass();
+
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0].fields).toMatchObject({
+            pool: POOL.toString(),
+            error: ErrorCode.CHAIN_UNAVAILABLE,
+            cause: 'Error: socket hang up',
+        });
     });
 });
