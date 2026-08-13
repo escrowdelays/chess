@@ -8,7 +8,9 @@
         "build": "blueprint build --all",
         "test": "jest --verbose",
         "test:watch": "jest --watch",
-        "blueprint": "blueprint"
+        "blueprint": "blueprint",
+        "play": "tsx runner/index.ts",
+        "typecheck": "tsc --noEmit"
     },
     "devDependencies": {
         "@ton/blueprint": "^0.45.0",
@@ -20,9 +22,11 @@
         "@ton/ton": "^16.3.0",
         "@types/jest": "^30.0.0",
         "@types/node": "^26.1.2",
+        "dotenv": "^17.4.2",
         "jest": "^30.4.2",
         "ts-jest": "^29.4.12",
         "ts-node": "^10.9.2",
+        "tsx": "^4.23.12",
         "typescript": "^5.9.3"
     }
 }

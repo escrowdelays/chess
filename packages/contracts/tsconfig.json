@@ -13,6 +13,6 @@
         "sourceMap": true,
         "outDir": "dist"
     },
-    "include": ["wrappers/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "compilables/**/*.ts"],
+    "include": ["wrappers/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "compilables/**/*.ts", "runner/**/*.ts"],
     "exclude": ["node_modules", "dist", "build"]
 }
