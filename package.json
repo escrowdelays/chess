@@ -6,12 +6,15 @@
     "license": "MIT",
     "workspaces": [
         "packages/contracts",
-        "packages/oracle"
+        "packages/oracle",
+        "packages/web"
     ],
     "scripts": {
         "test:contracts": "npm run test --workspace @chesscrow/contracts",
         "test:oracle": "npm run test --workspace @chesscrow/oracle",
-        "oracle": "npm run dev --workspace @chesscrow/oracle"
+        "test:web": "npm run test --workspace @chesscrow/web",
+        "oracle": "npm run dev --workspace @chesscrow/oracle",
+        "web": "npm run dev --workspace @chesscrow/web"
     },
     "devDependencies": {
         "ts-node": "^10.9.2"

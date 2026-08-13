@@ -1,0 +1,34 @@
+{
+    "name": "@chesscrow/web",
+    "version": "0.1.0",
+    "private": true,
+    "description": "ChessCrow web app: create a pool, join it with a Lichess account, watch the score, claim a share",
+    "license": "MIT",
+    "type": "module",
+    "scripts": {
+        "dev": "vite",
+        "build": "tsc --noEmit && vite build",
+        "preview": "vite preview",
+        "typecheck": "tsc --noEmit",
+        "test": "jest --verbose"
+    },
+    "dependencies": {
+        "@ton/core": "^0.63.1",
+        "@ton/crypto": "^3.3.0",
+        "@ton/ton": "^16.3.0",
+        "@tonconnect/ui-react": "^2.4.0",
+        "buffer": "^6.0.3",
+        "react": "^18.3.1",
+        "react-dom": "^18.3.1"
+    },
+    "devDependencies": {
+        "@types/jest": "^30.0.0",
+        "@types/react": "^18.3.12",
+        "@types/react-dom": "^18.3.1",
+        "@vitejs/plugin-react": "^4.3.4",
+        "jest": "^30.4.2",
+        "ts-jest": "^29.4.12",
+        "typescript": "^5.9.3",
+        "vite": "^6.3.5"
+    }
+}
