@@ -140,6 +140,133 @@ export function buildScoresDict(scores: [Address, number][]): Dictionary<Address
     return dict;
 }
 
+/**
+ * Everything a pool froze at creation, as read back from `get_pool_config`.
+ *
+ * `PoolTerms` is what a client sends in; this is what the contract stores, so it also carries
+ * the two fields the factory fills in on the client's behalf — the oracle and the jetton.
+ */
+export type PoolConfigView = {
+    oracleAddress: Address;
+    oraclePublicKey: bigint;
+    gameRules: GameRules;
+    jettonMasterAddress: Address;
+    buyIn: bigint;
+    minParticipants: number;
+    maxParticipants: number;
+    registrationDeadline: number;
+    startsAt: number;
+    endsAt: number;
+    oracleDeadline: number;
+    quarantinePeriod: number;
+    whitelistEnabled: boolean;
+    whitelist: Dictionary<Address, boolean> | null;
+};
+
+/**
+ * A parse that did not match `struct PoolConfig` in contracts/pool/storage.tolk.
+ *
+ * Worth a class of its own because a parser that drifts silently is worse than one that
+ * fails: it would answer questions about a rating corridor using bits that mean something
+ * else. Callers wrap it in whatever their own error type is.
+ */
+export class PoolConfigLayoutError extends Error {
+    constructor(
+        readonly what: string,
+        readonly details?: Record<string, unknown>,
+    ) {
+        super(`Pool ${what} does not match the layout of contracts/pool/storage.tolk`);
+        this.name = 'PoolConfigLayoutError';
+    }
+}
+
+const GAME_RULES_BITS = 16 + 8 + 16 + 16 + 16 + 16 + 16; // 104
+const ORACLE_CONFIG_BITS = 267 + 256; // 523
+
+export function parseGameRules(cell: Cell): GameRules {
+    const slice = cell.beginParse();
+    if (slice.remainingBits !== GAME_RULES_BITS || slice.remainingRefs !== 0) {
+        throw new PoolConfigLayoutError('game rules', {
+            bits: slice.remainingBits,
+            refs: slice.remainingRefs,
+        });
+    }
+
+    const rules: GameRules = {
+        gameLimit: slice.loadUint(16),
+        perfType: slice.loadUint(8),
+        clockInitial: slice.loadUint(16),
+        clockIncrement: slice.loadUint(16),
+        minRating: slice.loadUint(16),
+        maxRating: slice.loadUint(16),
+        maxRatingDrop: slice.loadUint(16),
+    };
+
+    // The same invariants the contract asserts when a pool is initialized. Seeing them hold
+    // here is what makes the rest of the parse believable.
+    if (rules.gameLimit === 0 || rules.clockInitial === 0) {
+        throw new PoolConfigLayoutError('game rules', { ...rules });
+    }
+    if (rules.perfType < 1 || rules.perfType > 3 || rules.minRating > rules.maxRating) {
+        throw new PoolConfigLayoutError('game rules', { ...rules });
+    }
+    return rules;
+}
+
+/**
+ * Tolk writes fields in declaration order — scalars into the data bits, cell-typed fields into
+ * the ref list — so the refs are `oracle`, `gameRules` and then the whitelist dictionary if
+ * there is one. Every value is bounds-checked rather than trusted.
+ */
+export function parsePoolConfig(cell: Cell): PoolConfigView {
+    const slice = cell.beginParse();
+
+    const oracleCell = slice.loadRef();
+    const gameRulesCell = slice.loadRef();
+
+    const oracleSlice = oracleCell.beginParse();
+    if (oracleSlice.remainingBits !== ORACLE_CONFIG_BITS || oracleSlice.remainingRefs !== 0) {
+        throw new PoolConfigLayoutError('oracle config', { bits: oracleSlice.remainingBits });
+    }
+    const oracleAddress = oracleSlice.loadAddress();
+    const oraclePublicKey = oracleSlice.loadUintBig(256);
+
+    const gameRules = parseGameRules(gameRulesCell);
+
+    const jettonMasterAddress = slice.loadAddress();
+    const buyIn = slice.loadCoins();
+    const minParticipants = slice.loadUint(8);
+    const maxParticipants = slice.loadUint(8);
+    const registrationDeadline = slice.loadUint(32);
+    const startsAt = slice.loadUint(32);
+    const endsAt = slice.loadUint(32);
+    const oracleDeadline = slice.loadUint(32);
+    const quarantinePeriod = slice.loadUint(32);
+    const whitelistEnabled = slice.loadBit();
+    const whitelist = slice.loadDict(Dictionary.Keys.Address(), Dictionary.Values.Bool());
+
+    if (startsAt > endsAt || registrationDeadline === 0) {
+        throw new PoolConfigLayoutError('schedule', { registrationDeadline, startsAt, endsAt });
+    }
+
+    return {
+        oracleAddress,
+        oraclePublicKey,
+        gameRules,
+        jettonMasterAddress,
+        buyIn,
+        minParticipants,
+        maxParticipants,
+        registrationDeadline,
+        startsAt,
+        endsAt,
+        oracleDeadline,
+        quarantinePeriod,
+        whitelistEnabled,
+        whitelist: whitelistEnabled ? whitelist : null,
+    };
+}
+
 export function joinPermitToCell(permit: JoinPermit): Cell {
     return beginCell()
         .storeAddress(permit.poolAddress)
