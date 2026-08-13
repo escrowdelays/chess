@@ -7,16 +7,21 @@
     "workspaces": [
         "packages/contracts",
         "packages/oracle",
-        "packages/web"
+        "packages/web",
+        "packages/mock-lichess"
     ],
     "scripts": {
         "test:contracts": "npm run test --workspace @chesscrow/contracts",
         "test:oracle": "npm run test --workspace @chesscrow/oracle",
         "test:web": "npm run test --workspace @chesscrow/web",
+        "test:mock": "npm run test --workspace @chesscrow/mock-lichess",
         "oracle": "npm run dev --workspace @chesscrow/oracle",
-        "web": "npm run dev --workspace @chesscrow/web"
+        "web": "npm run dev --workspace @chesscrow/web",
+        "mock": "npm run dev --workspace @chesscrow/mock-lichess",
+        "demo": "concurrently -n mock,oracle,web -c magenta,cyan,green \"npm:mock\" \"npm:oracle\" \"npm:web\""
     },
     "devDependencies": {
+        "concurrently": "^10.0.4",
         "ts-node": "^10.9.2"
     },
     "engines": {

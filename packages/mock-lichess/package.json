@@ -1,0 +1,28 @@
+{
+    "name": "@chesscrow/mock-lichess",
+    "version": "0.1.0",
+    "private": true,
+    "description": "A stand-in for the parts of the Lichess API the oracle reads, so a pool can be played out in seconds instead of in evenings",
+    "license": "MIT",
+    "scripts": {
+        "dev": "tsx watch src/index.ts",
+        "start": "tsx src/index.ts",
+        "typecheck": "tsc --noEmit",
+        "test": "jest --verbose"
+    },
+    "dependencies": {
+        "express": "^5.1.0",
+        "zod": "^4.1.12"
+    },
+    "devDependencies": {
+        "@types/express": "^5.0.3",
+        "@types/jest": "^30.0.0",
+        "@types/node": "^26.1.2",
+        "@types/supertest": "^6.0.3",
+        "jest": "^30.4.2",
+        "supertest": "^7.1.4",
+        "ts-jest": "^29.4.12",
+        "tsx": "^4.20.6",
+        "typescript": "^5.9.3"
+    }
+}
