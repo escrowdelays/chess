@@ -58,6 +58,7 @@ docs/                 спецификация, план работ, анали�
 packages/contracts/   смарт-контракты (TON, Tolk) + тесты
 packages/oracle/      сервис-оракул: Lichess OAuth, сбор партий, счёт
 packages/web/         интерфейс на TON Connect
+packages/mock-lichess/ подставка вместо Lichess для прогонов и демо
 ```
 
 Репозиторий — один npm-workspace: зависимости ставятся из корня, иначе пакеты
@@ -71,13 +72,16 @@ packages/web/         интерфейс на TON Connect
 | Сборка и тесты | `@ton/blueprint`, `@ton/sandbox`, Jest |
 | Расчётный актив | Jetton с 6 знаками; в testnet собственный `tUSDT` |
 | Источник партий | Lichess API |
+| Интерфейс | React + Vite, TON Connect |
 
 ## Быстрый старт
 
 ```bash
 npm install                  # из корня: это npm-workspace
-npm run test:contracts       # 99 тестов на контракты
-npm run test:oracle          # 99 тестов на оракул, без сети
+npm run test:contracts       # 104 теста на контракты
+npm run test:oracle          # 159 тестов на оракул, без сети
+npm run test:web             # 61 тест на веб, без DOM и без сети
+npm run test:mock            # 16 тестов на стенд вместо Lichess
 ```
 
 Сборка контрактов и любые команды Blueprint запускаются **только из
@@ -98,6 +102,30 @@ npm run oracle
 подпись разрешения на вход ключом, снятым при создании. `GET /health` печатает
 публичный ключ — им и сверяются. Подробности API — в
 [`packages/oracle/README.md`](packages/oracle/README.md).
+
+### Веб-интерфейс
+
+```bash
+cp packages/web/.env.example packages/web/.env.local
+npm run web                                            # http://localhost:5173
+```
+
+Оракулу нужно назвать этот origin — `WEB_APP_URL=http://localhost:5173` в его
+`.env`, — иначе браузер не отдаст приложению ни один ответ. Адрес фабрики можно
+не вписывать в сборку: он правится в панели настроек на главной странице и живёт
+в браузере. Подробности — в [`packages/web/README.md`](packages/web/README.md).
+
+### Стенд вместо Lichess
+
+```bash
+npm run mock                                           # http://127.0.0.1:9090
+npm run demo                                           # стенд, оракул и веб разом
+```
+
+Партия 10+0 идёт двадцать минут, а зачётных в пуле нужно несколько, поэтому
+сценарии отрабатываются на подставке: сессия задаётся одним запросом, а не
+вечером игры. Оракулу для этого нужно четыре строки в `.env` — они и список
+сценариев в [`packages/mock-lichess/README.md`](packages/mock-lichess/README.md).
 
 ### Развёртывание в testnet
 
@@ -120,10 +148,10 @@ npx blueprint run deployPoolFactory --testnet  # фабрика пулов
 | 1 | `ChallengePool` и `PoolFactory`: создание, взносы, отмена | готово |
 | 2 | Счёт, карантин, выплаты | готово |
 | 3 | Lichess OAuth и связка аккаунтов | готово |
-| 4 | Сбор партий и расчёт очков | следующий |
-| 5 | Веб-интерфейс | ожидает |
-| 6 | Интеграция в testnet | ожидает |
-| 7 | Демо-прогон | ожидает |
+| 4 | Сбор партий и расчёт очков | готово |
+| 5 | Веб-интерфейс | готово |
+| 6 | Интеграция в testnet | контракты развёрнуты, остался сквозной прогон |
+| 7 | Демо-прогон | стенд вместо Lichess готов |
 
 Подробный план, разбиение по трекам и накопленные грабли —
 [`docs/ROADMAP.md`](docs/ROADMAP.md). Он же документ передачи контекста между
