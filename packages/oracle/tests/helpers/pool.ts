@@ -11,6 +11,7 @@ import {
 } from '../../src/chain/contract-wrappers';
 import { parsePoolConfig } from '../../src/chain/pool-config';
 import type { PoolReader, PoolSnapshot } from '../../src/chain/pool-reader';
+import type { PoolWriter, ScoreChunk } from '../../src/chain/pool-writer';
 import { ErrorCode, OracleError } from '../../src/errors';
 import { lichessIdHash } from '../../src/permits/lichess-id';
 
@@ -79,15 +80,23 @@ export function buildPoolConfigCell(input: PoolConfigInput): Cell {
     return builder.endCell();
 }
 
-export function participantsOf(entries: { address: Address; lichessId: string }[]): Dictionary<Address, ParticipantEntry> {
+export type ParticipantInput = {
+    address: Address;
+    lichessId: string;
+    scorePoints?: number;
+    scoreReported?: boolean;
+    disqualified?: boolean;
+};
+
+export function participantsOf(entries: ParticipantInput[]): Dictionary<Address, ParticipantEntry> {
     const dict = Dictionary.empty(Dictionary.Keys.Address(), participantEntryValue);
     for (const entry of entries) {
         dict.set(entry.address, {
             lichessIdHash: lichessIdHash(entry.lichessId),
             buyInPaid: 100_000_000n,
-            scorePoints: 0,
-            scoreReported: false,
-            disqualified: false,
+            scorePoints: entry.scorePoints ?? 0,
+            scoreReported: entry.scoreReported ?? false,
+            disqualified: entry.disqualified ?? false,
             claimed: false,
         });
     }
@@ -98,7 +107,7 @@ export function poolSnapshot(input: {
     address?: Address;
     state?: number;
     config: PoolConfigInput;
-    participants?: { address: Address; lichessId: string }[];
+    participants?: ParticipantInput[];
 }): PoolSnapshot {
     const participants = participantsOf(input.participants ?? []);
     return {
@@ -114,6 +123,7 @@ export function poolSnapshot(input: {
 
 export class StubPoolReader implements PoolReader {
     private pools = new Map<string, PoolSnapshot>();
+    readonly reads: string[] = [];
 
     add(snapshot: PoolSnapshot): PoolSnapshot {
         this.pools.set(snapshot.address.toRawString(), snapshot);
@@ -121,10 +131,43 @@ export class StubPoolReader implements PoolReader {
     }
 
     async read(address: Address): Promise<PoolSnapshot> {
+        this.reads.push(address.toRawString());
         const snapshot = this.pools.get(address.toRawString());
         if (!snapshot) {
             throw OracleError.notFound(ErrorCode.POOL_NOT_FOUND, 'No pool contract at that address');
         }
         return snapshot;
+    }
+}
+
+/** Records what the oracle would have sent, in the order a wallet would have signed it. */
+export class StubPoolWriter implements PoolWriter {
+    readonly chunks: { pool: string; scores: [Address, number][]; isFinal: boolean }[] = [];
+    readonly disqualifications: { pool: string; player: string }[] = [];
+    readonly pokes: string[] = [];
+    /** Lets a test move the pool on the way a real `PokeState` would. */
+    onPoke?: (pool: Address) => void;
+
+    /** Matches the oracle address `buildPoolConfigCell` writes, so pools accept these sends. */
+    constructor(readonly address: Address = addressOf(9)) {}
+
+    async submitResults(pool: Address, chunk: ScoreChunk): Promise<void> {
+        this.chunks.push({ pool: pool.toRawString(), scores: chunk.scores, isFinal: chunk.isFinal });
+    }
+
+    async disqualify(pool: Address, player: Address): Promise<void> {
+        this.disqualifications.push({ pool: pool.toRawString(), player: player.toRawString() });
+    }
+
+    async poke(pool: Address): Promise<void> {
+        this.pokes.push(pool.toRawString());
+        this.onPoke?.(pool);
+    }
+
+    /** Everything reported, flattened, the way the pool's registry would end up looking. */
+    scoreTable(): Record<string, number> {
+        return Object.fromEntries(
+            this.chunks.flatMap((chunk) => chunk.scores.map(([player, points]) => [player.toString(), points])),
+        );
     }
 }

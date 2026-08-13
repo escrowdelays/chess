@@ -1,0 +1,36 @@
+import { loadConfig } from '../src/config';
+
+const base = { ORACLE_MNEMONIC: Array(24).fill('abandon').join(' ') };
+
+describe('the origins the web app may call from', () => {
+    /**
+     * A browser sends `Origin: http://localhost:5173` — scheme, host and port, never a path
+     * and never a trailing slash. Configuration is written by hand and will not be that
+     * careful, and a comparison that fails on a trailing slash fails with no error anywhere:
+     * the service answers, the browser drops the answer, and the app reports that the oracle
+     * is unreachable.
+     */
+    it('normalizes whatever was typed into something an Origin header can equal', () => {
+        const config = loadConfig({
+            ...base,
+            WEB_APP_URL: 'http://localhost:5173/',
+            CORS_ORIGINS: 'https://demo.example/app, https://demo.example',
+        });
+
+        expect(config.corsOrigins).toEqual(['http://localhost:5173', 'https://demo.example']);
+    });
+
+    it('allows nobody by default', () => {
+        expect(loadConfig(base).corsOrigins).toEqual([]);
+    });
+
+    /**
+     * `new URL('localhost:5173')` parses — as a scheme named `localhost` — and its origin is
+     * the string `"null"`, which is what a sandboxed iframe sends. Accepting the typo would
+     * have quietly admitted the one origin that identifies nobody.
+     */
+    it('refuses a host that was typed without a scheme, rather than turning it into null', () => {
+        expect(() => loadConfig({ ...base, CORS_ORIGINS: 'localhost:5173' })).toThrow(/not an http\(s\) URL/);
+        expect(() => loadConfig({ ...base, CORS_ORIGINS: 'file:///tmp/app' })).toThrow(/not an http\(s\) URL/);
+    });
+});

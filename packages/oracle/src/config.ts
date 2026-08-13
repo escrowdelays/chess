@@ -1,3 +1,4 @@
+import { Address, toNano } from '@ton/core';
 import { z } from 'zod';
 
 /**
@@ -16,6 +17,12 @@ const schema = z.object({
     PUBLIC_URL: z.string().url().default('http://localhost:8787'),
     /** Where the player is sent back to after linking. Unset means the callback answers JSON. */
     WEB_APP_URL: z.string().url().optional(),
+    /**
+     * Extra browser origins allowed to call this service, comma separated. `WEB_APP_URL` is
+     * always allowed; this is for the second copy of the app — a preview build, a laptop on
+     * the local network during a demo — without editing where players are redirected to.
+     */
+    CORS_ORIGINS: z.string().default(''),
 
     LICHESS_BASE_URL: z.string().url().default('https://lichess.org'),
     /** Any unique string; Lichess has no client registration for public clients. */
@@ -31,8 +38,32 @@ const schema = z.object({
     TON_API_KEY: z.string().optional(),
 
     LINK_STORE_PATH: z.string().min(1).default('./data/links.json'),
+    SEAT_LEDGER_PATH: z.string().min(1).default('./data/seats.json'),
     OAUTH_SESSION_TTL_SECONDS: z.coerce.number().int().min(60).default(600),
     PERMIT_TTL_SECONDS: z.coerce.number().int().min(60).default(900),
+
+    /**
+     * Participants per `SubmitResults`. The contract iterates the dictionary it is handed, so
+     * this bounds the gas of one message; the whole point of chunking is that the oracle,
+     * not the size of the pool, picks that bound.
+     */
+    RESULTS_CHUNK_SIZE: z.coerce.number().int().min(1).max(255).default(25),
+    /** How long a poke is given to be delivered before the pass gives up and retries later. */
+    POKE_SETTLE_ATTEMPTS: z.coerce.number().int().min(0).default(10),
+    POKE_SETTLE_INTERVAL_MS: z.coerce.number().int().min(100).default(1_500),
+    /** TON attached to the oracle's own messages. Anything left over stays with the pool. */
+    SUBMIT_RESULTS_VALUE: z.string().default('0.1'),
+    DISQUALIFY_VALUE: z.string().default('0.05'),
+    POKE_VALUE: z.string().default('0.05'),
+    CHAIN_CONFIRM_ATTEMPTS: z.coerce.number().int().min(1).default(20),
+    CHAIN_CONFIRM_INTERVAL_MS: z.coerce.number().int().min(100).default(1_500),
+
+    /** Set to 0 to never report on a timer and drive the oracle over HTTP instead. */
+    WATCH_INTERVAL_MS: z.coerce.number().int().min(0).default(60_000),
+    /** Comma-separated pools to watch beyond the ones this oracle issued permits for. */
+    WATCH_POOLS: z.string().default(''),
+    /** Guards the endpoints that spend the oracle's TON. Unset disables them entirely. */
+    ADMIN_TOKEN: z.string().min(16).optional(),
 
     RATING_WINDOW_DAYS: z.coerce.number().int().min(7).default(90),
     RATING_WEEK_DAYS: z.coerce.number().int().min(1).default(7),
@@ -45,6 +76,7 @@ export type OracleConfig = {
     port: number;
     publicUrl: string;
     webAppUrl?: string;
+    corsOrigins: string[];
     lichess: {
         baseUrl: string;
         clientId: string;
@@ -56,10 +88,21 @@ export type OracleConfig = {
     ton: { endpoint: string; apiKey?: string };
     oracleMnemonic: string[];
     linkStorePath: string;
+    seatLedgerPath: string;
     oauthSessionTtlSeconds: number;
     permitTtlSeconds: number;
     anchor: { windowDays: number; weekDays: number };
     requestsPerMinute: number;
+    scoring: { chunkSize: number; settleAttempts: number; settleIntervalMs: number };
+    writer: {
+        submitResultsValue: bigint;
+        disqualifyValue: bigint;
+        pokeValue: bigint;
+        confirmAttempts: number;
+        confirmIntervalMs: number;
+    };
+    watcher: { intervalMs: number; pools: Address[] };
+    adminToken?: string;
 };
 
 export const OAUTH_CALLBACK_PATH = '/auth/lichess/callback';
@@ -81,6 +124,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OracleConfig {
         port: raw.PORT,
         publicUrl: raw.PUBLIC_URL,
         webAppUrl: raw.WEB_APP_URL,
+        corsOrigins: parseOrigins(raw.CORS_ORIGINS, raw.WEB_APP_URL),
         lichess: {
             baseUrl: raw.LICHESS_BASE_URL,
             clientId: raw.LICHESS_CLIENT_ID,
@@ -92,9 +136,76 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OracleConfig {
         ton: { endpoint: raw.TON_ENDPOINT, apiKey: raw.TON_API_KEY },
         oracleMnemonic: words,
         linkStorePath: raw.LINK_STORE_PATH,
+        seatLedgerPath: raw.SEAT_LEDGER_PATH,
         oauthSessionTtlSeconds: raw.OAUTH_SESSION_TTL_SECONDS,
         permitTtlSeconds: raw.PERMIT_TTL_SECONDS,
         anchor: { windowDays: raw.RATING_WINDOW_DAYS, weekDays: raw.RATING_WEEK_DAYS },
         requestsPerMinute: raw.REQUESTS_PER_MINUTE,
+        scoring: {
+            chunkSize: raw.RESULTS_CHUNK_SIZE,
+            settleAttempts: raw.POKE_SETTLE_ATTEMPTS,
+            settleIntervalMs: raw.POKE_SETTLE_INTERVAL_MS,
+        },
+        writer: {
+            submitResultsValue: parseTon(raw.SUBMIT_RESULTS_VALUE, 'SUBMIT_RESULTS_VALUE'),
+            disqualifyValue: parseTon(raw.DISQUALIFY_VALUE, 'DISQUALIFY_VALUE'),
+            pokeValue: parseTon(raw.POKE_VALUE, 'POKE_VALUE'),
+            confirmAttempts: raw.CHAIN_CONFIRM_ATTEMPTS,
+            confirmIntervalMs: raw.CHAIN_CONFIRM_INTERVAL_MS,
+        },
+        watcher: { intervalMs: raw.WATCH_INTERVAL_MS, pools: parsePools(raw.WATCH_POOLS) },
+        adminToken: raw.ADMIN_TOKEN,
     };
+}
+
+function parseTon(value: string, field: string): bigint {
+    try {
+        return toNano(value);
+    } catch {
+        throw new Error(`${field} must be an amount in TON, got "${value}"`);
+    }
+}
+
+/**
+ * Origins are compared as the browser sends them: scheme, host and port, no path and no
+ * trailing slash. `new URL(...).origin` is what normalizes `http://localhost:5173/` into
+ * something an `Origin:` header can ever equal.
+ *
+ * Anything that is not http or https is refused rather than normalized. `new URL` is lenient
+ * enough to read `localhost:5173` as a scheme called `localhost`, whose origin is the string
+ * `"null"` — and `"null"` is exactly what a sandboxed iframe sends, so a typo would have
+ * turned into a rule that admits the one origin nobody can vouch for.
+ */
+function parseOrigins(value: string, webAppUrl?: string): string[] {
+    const listed = [...(webAppUrl ? [webAppUrl] : []), ...value.split(',')]
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0)
+        .map((entry) => {
+            let origin: string;
+            try {
+                const url = new URL(entry);
+                origin = url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : 'null';
+            } catch {
+                origin = 'null';
+            }
+            if (origin === 'null') {
+                throw new Error(`CORS_ORIGINS contains something that is not an http(s) URL: "${entry}"`);
+            }
+            return origin;
+        });
+    return [...new Set(listed)];
+}
+
+function parsePools(value: string): Address[] {
+    return value
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0)
+        .map((entry) => {
+            try {
+                return Address.parse(entry);
+            } catch {
+                throw new Error(`WATCH_POOLS contains something that is not a TON address: "${entry}"`);
+            }
+        });
 }

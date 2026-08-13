@@ -1,3 +1,5 @@
+import { timingSafeEqual } from 'node:crypto';
+
 import { Address } from '@ton/core';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -7,6 +9,7 @@ import type { PoolSnapshot } from '../chain/pool-reader';
 import { ErrorCode, OracleError } from '../errors';
 import type { LinkingService } from '../links/service';
 import type { PermitService } from '../permits/service';
+import type { ScoringReport, ScoringService } from '../scoring/service';
 import { OAUTH_CALLBACK_PATH } from '../config';
 import { rateLimit } from './rate-limit';
 import type { Logger } from '../logger';
@@ -14,11 +17,18 @@ import type { Logger } from '../logger';
 export type AppDeps = {
     linking: LinkingService;
     permits: PermitService;
+    scoring: ScoringService;
     oraclePublicKey: Buffer;
+    /** The address pools must name as their oracle for anything this service sends to land. */
+    oracleWalletAddress: Address;
     logger: Logger;
     /** Where to bounce the browser after a login; unset means the callback answers JSON. */
     webAppUrl?: string;
+    /** Browser origins allowed to call this service. Empty means none, not all. */
+    corsOrigins?: string[];
     requestsPerMinute: number;
+    /** Shared secret for the scoring endpoints. Unset leaves them switched off. */
+    adminToken?: string;
     nowMs?: () => number;
 };
 
@@ -50,6 +60,7 @@ const callbackQuery = z.object({
  */
 export function buildApp(deps: AppDeps): Express {
     const app = express();
+    app.use(allowOrigins(deps.corsOrigins ?? []));
     app.use(express.json({ limit: '16kb' }));
     // Behind a reverse proxy the client address arrives in a header; without this every caller
     // would share one rate-limit bucket.
@@ -62,6 +73,8 @@ export function buildApp(deps: AppDeps): Express {
             status: 'ok',
             /** Pools must be created with this key, otherwise permits from here are refused. */
             oraclePublicKey: deps.oraclePublicKey.toString('hex'),
+            /** And with this address, or the score this service publishes will not be accepted. */
+            oracleAddress: deps.oracleWalletAddress.toString(),
         });
     });
 
@@ -162,6 +175,49 @@ export function buildApp(deps: AppDeps): Express {
         res.json(permit);
     });
 
+    /**
+     * The scoring side of the oracle, behind a shared secret.
+     *
+     * These three do what the watcher does on a timer, and they exist for the demo and for
+     * operations rather than for players. They are guarded because a score costs a Lichess
+     * stream per participant and the two that write cost the oracle's TON — an open endpoint
+     * would let anyone drain its gas or burn its API quota. With no token configured they are
+     * not routed at all, which is the safer thing to forget to set.
+     */
+    const admin = adminOnly(deps.adminToken);
+
+    app.get('/pools/:poolAddress/results', admin, async (req, res) => {
+        const report = await deps.scoring.score(parseAddress(String(req.params.poolAddress), 'poolAddress'));
+        res.json(reportView(report));
+    });
+
+    app.post('/pools/:poolAddress/results', admin, async (req, res) => {
+        const outcome = await deps.scoring.publish(parseAddress(String(req.params.poolAddress), 'poolAddress'));
+        res.json({
+            published: true,
+            poked: outcome.poked,
+            chunks: outcome.chunks,
+            submitted: outcome.submitted.map((entry) => ({
+                address: entry.address.toString(),
+                points: entry.points,
+            })),
+            ...reportView(outcome.report),
+        });
+    });
+
+    app.post('/pools/:poolAddress/disqualifications', admin, async (req, res) => {
+        const outcome = await deps.scoring.sweepQuarantine(
+            parseAddress(String(req.params.poolAddress), 'poolAddress'),
+        );
+        res.json({
+            checked: outcome.checked,
+            disqualified: outcome.disqualified.map((entry) => ({
+                address: entry.address.toString(),
+                username: entry.username,
+            })),
+        });
+    });
+
     app.use((_req, res) => {
         res.status(404).json({ error: ErrorCode.NOT_FOUND, message: 'No such endpoint' });
     });
@@ -176,6 +232,39 @@ export function buildApp(deps: AppDeps): Express {
     });
 
     return app;
+}
+
+/**
+ * Lets the web app call this service from a browser.
+ *
+ * Without it the app cannot do anything at all: a page served from one origin may not read a
+ * response from another unless the response says so. The list is explicit rather than `*`
+ * because the admin endpoints live on the same service, and an origin that is not on the list
+ * gets no header — which is a refusal the browser enforces, not one this code has to.
+ *
+ * No credentials are involved either way: the app sends no cookies and the admin token is
+ * typed in by an operator, never by a page.
+ */
+function allowOrigins(origins: string[]) {
+    return (req: Request, res: Response, next: NextFunction): void => {
+        const origin = req.header('origin');
+        if (origin && origins.includes(origin)) {
+            res.setHeader('access-control-allow-origin', origin);
+            // The allowed origin varies by request, so a shared cache must key on it.
+            res.setHeader('vary', 'Origin');
+            res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+            res.setHeader('access-control-allow-headers', 'content-type, authorization');
+            res.setHeader('access-control-max-age', '600');
+        }
+
+        if (req.method === 'OPTIONS') {
+            // Answered here rather than by a route: a preflight is about the headers, and
+            // routing it would mean declaring OPTIONS on every endpoint.
+            res.status(origin && origins.includes(origin) ? 204 : 403).end();
+            return;
+        }
+        next();
+    };
 }
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -213,6 +302,43 @@ function poolView(pool: PoolSnapshot) {
         endsAt: pool.config.endsAt,
         gameRules: pool.config.gameRules,
         whitelistEnabled: pool.config.whitelistEnabled,
+    };
+}
+
+/**
+ * Compared with `timingSafeEqual` because the comparison is against a secret; the length is
+ * checked first because that function throws on a mismatch instead of returning false.
+ */
+function adminOnly(token: string | undefined) {
+    return (req: Request, _res: Response, next: NextFunction): void => {
+        if (!token) {
+            throw OracleError.notFound(ErrorCode.NOT_FOUND, 'No such endpoint');
+        }
+        const offered = String(req.header('authorization') ?? '').replace(/^Bearer\s+/i, '');
+        const matches =
+            offered.length === token.length && timingSafeEqual(Buffer.from(offered), Buffer.from(token));
+        if (!matches) {
+            throw new OracleError(ErrorCode.FORBIDDEN, 403, 'This endpoint needs the oracle admin token');
+        }
+        next();
+    };
+}
+
+function reportView(report: ScoringReport) {
+    return {
+        pool: poolView(report.pool),
+        totalPoints: report.totalPoints,
+        scores: report.scores.map((score) => ({
+            address: score.seat.address.toString(),
+            username: score.seat.username,
+            points: score.card.points,
+            countedGames: score.card.counted.length,
+            gamesSeen: score.card.seen,
+            rejected: score.card.rejected,
+            alreadyReported: score.seat.scoreReported,
+            ...(score.failure ? { failure: score.failure } : {}),
+        })),
+        unresolved: report.unresolved.map((seat) => seat.address.toString()),
     };
 }
 

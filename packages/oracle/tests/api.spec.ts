@@ -7,17 +7,27 @@ import { buildApp } from '../src/http/app';
 import { LinkingService } from '../src/links/service';
 import { MemoryLinkStore } from '../src/links/store';
 import { silentLogger } from '../src/logger';
+import { MemorySeatLedger } from '../src/permits/ledger';
 import { PermitService } from '../src/permits/service';
 import { DAY_SECONDS } from '../src/rating/anchor';
+import { ScoringService } from '../src/scoring/service';
 import { blitzUser, historyEntry, StubLichessClient } from './helpers/lichess';
-import { addressOf, poolSnapshot, StubPoolReader } from './helpers/pool';
+import { addressOf, poolSnapshot, StubPoolReader, StubPoolWriter } from './helpers/pool';
 
 const oracleKeys = keyPairFromSeed(Buffer.alloc(32, 7));
 const NOW = 1_800_000_000;
 const PLAYER = addressOf(1);
 const POOL = addressOf(7);
 
-function setup(options: { webAppUrl?: string; requestsPerMinute?: number; state?: number } = {}) {
+function setup(
+    options: {
+        webAppUrl?: string;
+        corsOrigins?: string[];
+        requestsPerMinute?: number;
+        state?: number;
+        adminToken?: string;
+    } = {},
+) {
     const lichess = new StubLichessClient();
     lichess.addUser(blitzUser({ id: 'alice', rating: 1500 }), [
         historyEntry('Blitz', [[NOW - 80 * DAY_SECONDS, 1520]]),
@@ -49,18 +59,32 @@ function setup(options: { webAppUrl?: string; requestsPerMinute?: number; state?
             sessionTtlSeconds: 600,
         },
     );
-    const permits = new PermitService({ reader, links: linking, lichess, now, oracleKeys }, { ttlSeconds: 900 });
+    const ledger = new MemorySeatLedger();
+    const permits = new PermitService(
+        { reader, links: linking, lichess, now, oracleKeys, ledger },
+        { ttlSeconds: 900 },
+    );
+
+    const writer = new StubPoolWriter();
+    const scoring = new ScoringService(
+        { reader, writer, links: store, ledger, lichess, now, sleep: async () => undefined, logger: silentLogger },
+        { chunkSize: 25, settleAttempts: 3, settleIntervalMs: 1_000 },
+    );
 
     const app = buildApp({
         linking,
         permits,
+        scoring,
         oraclePublicKey: oracleKeys.publicKey,
+        oracleWalletAddress: writer.address,
         logger: silentLogger,
         webAppUrl: options.webAppUrl,
+        corsOrigins: options.corsOrigins,
         requestsPerMinute: options.requestsPerMinute ?? 100,
+        adminToken: options.adminToken,
     });
 
-    return { app, lichess, linking, store };
+    return { app, lichess, linking, store, ledger, writer };
 }
 
 /** Walks the OAuth flow the way a browser would, and returns the resulting binding. */
@@ -73,12 +97,50 @@ async function linkAlice(app: ReturnType<typeof setup>['app']) {
 }
 
 describe('GET /health', () => {
-    it('publishes the key pools must be created with', async () => {
-        const { app } = setup();
+    it('publishes the key and the address pools must be created with', async () => {
+        const { app, writer } = setup();
 
         const response = await request(app).get('/health').expect(200);
 
-        expect(response.body).toEqual({ status: 'ok', oraclePublicKey: oracleKeys.publicKey.toString('hex') });
+        expect(response.body).toEqual({
+            status: 'ok',
+            oraclePublicKey: oracleKeys.publicKey.toString('hex'),
+            oracleAddress: writer.address.toString(),
+        });
+    });
+});
+
+describe('the scoring endpoints', () => {
+    const TOKEN = 'a-sufficiently-long-admin-token';
+
+    it('are not routed at all when no token is configured', async () => {
+        const { app } = setup();
+
+        const response = await request(app).get(`/pools/${POOL.toString()}/results`).expect(404);
+
+        expect(response.body.error).toBe(ErrorCode.NOT_FOUND);
+    });
+
+    it('refuse a caller without the token', async () => {
+        const { app } = setup({ adminToken: TOKEN });
+
+        await request(app).get(`/pools/${POOL.toString()}/results`).expect(403);
+        await request(app)
+            .get(`/pools/${POOL.toString()}/results`)
+            .set('Authorization', 'Bearer not-the-admin-token!')
+            .expect(403);
+    });
+
+    it('score a pool on request without writing anything to the chain', async () => {
+        const { app, writer } = setup({ adminToken: TOKEN, state: PoolState.AWAITING_RESULTS });
+
+        const response = await request(app)
+            .get(`/pools/${POOL.toString()}/results`)
+            .set('Authorization', `Bearer ${TOKEN}`)
+            .expect(200);
+
+        expect(response.body).toMatchObject({ totalPoints: 0, scores: [], unresolved: [] });
+        expect(writer.chunks).toHaveLength(0);
     });
 });
 
@@ -255,6 +317,56 @@ describe('the service protects its Lichess quota', () => {
 
         await request(app).get('/health').expect(200);
         await request(app).get('/health').expect(200);
+    });
+});
+
+/**
+ * The web app is a page on another origin, and a browser will not let it read an answer from
+ * here unless the answer says so. Without these headers every call the app makes fails before
+ * it reaches any of the logic above.
+ */
+describe('calls from the web app', () => {
+    const WEB = 'http://localhost:5173';
+
+    it('lets a listed origin read the answer', async () => {
+        const { app } = setup({ corsOrigins: [WEB] });
+
+        const response = await request(app).get('/health').set('Origin', WEB).expect(200);
+
+        expect(response.headers['access-control-allow-origin']).toBe(WEB);
+        // The header depends on the request, so a cache in between must not reuse it blindly.
+        expect(response.headers.vary).toContain('Origin');
+    });
+
+    it('answers a preflight without routing it', async () => {
+        const { app } = setup({ corsOrigins: [WEB] });
+
+        const response = await request(app)
+            .options('/permits')
+            .set('Origin', WEB)
+            .set('Access-Control-Request-Method', 'POST')
+            .expect(204);
+
+        expect(response.headers['access-control-allow-headers']).toContain('content-type');
+    });
+
+    it('says nothing to an origin that is not listed', async () => {
+        const { app } = setup({ corsOrigins: [WEB] });
+
+        const response = await request(app).get('/health').set('Origin', 'http://evil.example').expect(200);
+
+        // The response still exists — CORS is enforced by the browser, not by hiding data that
+        // `curl` can read anyway — but the browser will refuse to hand it to the page.
+        expect(response.headers['access-control-allow-origin']).toBeUndefined();
+        await request(app).options('/permits').set('Origin', 'http://evil.example').expect(403);
+    });
+
+    it('allows nothing when no origin is configured', async () => {
+        const { app } = setup();
+
+        const response = await request(app).get('/health').set('Origin', WEB).expect(200);
+
+        expect(response.headers['access-control-allow-origin']).toBeUndefined();
     });
 });
 

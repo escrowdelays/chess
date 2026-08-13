@@ -1,6 +1,25 @@
 import { ErrorCode, OracleError } from '../errors';
+import { readNdjson } from './ndjson';
 import { RateLimitedFetcher } from './rate-limit';
-import type { LichessClient, LichessRatingHistory, LichessTokenResponse, LichessUser } from './types';
+import type {
+    GameQuery,
+    LichessClient,
+    LichessGame,
+    LichessRatingHistory,
+    LichessTokenResponse,
+    LichessUser,
+} from './types';
+
+/**
+ * How far past `endsAt` the export is still asked for.
+ *
+ * The documentation says `since` and `until` filter on when a game was "played", without
+ * saying which of its two timestamps that is. If it turns out to be the last move, a game
+ * started inside the window but finished after it would be missing — and §3.1 dates a game by
+ * `createdAt`, which this module checks itself anyway. Asking for a wider slice than needed
+ * costs one filter pass; asking for a narrower one silently loses a game that counted.
+ */
+const WINDOW_MARGIN_SECONDS = 3600;
 
 /**
  * The real Lichess client. Every request goes through one rate-limited queue, and nothing in
@@ -45,6 +64,49 @@ export class HttpLichessClient implements LichessClient {
             throw OracleError.notFound(ErrorCode.NOT_FOUND, `No such Lichess account: ${username}`);
         }
         return this.readJson<LichessRatingHistory>(response, `/api/user/${username}/rating-history`);
+    }
+
+    /**
+     * The export defaults to newest first; §3.1 counts the *first* qualifying games, so the
+     * order is reversed explicitly. Everything the scoring rules do not read — moves, PGN
+     * tags, openings, evaluations — is turned off, which is most of the bytes.
+     */
+    async *streamGames(query: GameQuery): AsyncGenerator<LichessGame> {
+        const params = new URLSearchParams({
+            since: String(query.since * 1000),
+            until: String((query.until + WINDOW_MARGIN_SECONDS) * 1000),
+            sort: 'dateAsc',
+            finished: 'true',
+            moves: 'false',
+            tags: 'false',
+            opening: 'false',
+            evals: 'false',
+            clocks: 'false',
+        });
+        if (query.perfType) {
+            params.set('perfType', query.perfType);
+        }
+        if (query.rated !== undefined) {
+            params.set('rated', String(query.rated));
+        }
+
+        const what = `/api/games/user/${query.username}`;
+        const response = await this.fetcher.fetch(
+            `${this.baseUrl}/api/games/user/${encodeURIComponent(query.username)}?${params.toString()}`,
+            { headers: { Accept: 'application/x-ndjson' } },
+        );
+
+        if (response.status === 404) {
+            throw OracleError.notFound(ErrorCode.NOT_FOUND, `No such Lichess account: ${query.username}`);
+        }
+        if (!response.ok) {
+            throw OracleError.upstream(
+                ErrorCode.LICHESS_UNAVAILABLE,
+                `Lichess answered ${response.status} for ${what}`,
+            );
+        }
+
+        yield* readNdjson<LichessGame>(response, what);
     }
 
     /**

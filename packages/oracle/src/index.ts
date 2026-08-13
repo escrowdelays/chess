@@ -7,7 +7,7 @@ import { createLogger } from './logger';
 async function main(): Promise<void> {
     const logger = createLogger();
     const config = loadConfig();
-    const { app, oraclePublicKey } = await assembleApp(config, logger);
+    const { app, oraclePublicKey, oracleAddress } = await assembleApp(config, logger);
 
     app.listen(config.port, () => {
         logger.info('oracle listening', {
@@ -15,9 +15,12 @@ async function main(): Promise<void> {
             publicUrl: config.publicUrl,
             redirectUri: config.lichess.redirectUri,
             ton: config.ton.endpoint,
-            // Printed on purpose: a pool created with any other key will refuse permits from
-            // this instance, and that mismatch is otherwise only visible as a refunded buy-in.
+            // Both printed on purpose: a pool created with any other key refuses permits from
+            // this instance, and one created with any other address refuses its score. Either
+            // mismatch is otherwise only visible as a refunded buy-in or a cancelled pool.
             oraclePublicKey: oraclePublicKey.toString('hex'),
+            oracleAddress,
+            watchIntervalMs: config.watcher.intervalMs,
         });
     });
 }

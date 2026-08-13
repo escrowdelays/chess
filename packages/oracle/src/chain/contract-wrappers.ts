@@ -14,17 +14,33 @@
 
 export {
     buildJoinPayload,
+    buildScoresDict,
     buildWhitelist,
     gameRulesToCell,
     joinPermitToCell,
     oracleConfigToCell,
+    parseGameRules,
+    parsePoolConfig,
     parseParticipants,
     participantEntryValue,
+    PoolConfigLayoutError,
 } from '../../../contracts/wrappers/pool-config';
 
-export type { JoinPermit, ParticipantEntry, GameRules } from '../../../contracts/wrappers/pool-config';
+export type {
+    JoinPermit,
+    ParticipantEntry,
+    GameRules,
+    PoolConfigView,
+} from '../../../contracts/wrappers/pool-config';
 
 export { ChallengePool } from '../../../contracts/wrappers/ChallengePool';
 export type { ParticipantReply, PoolStateReply } from '../../../contracts/wrappers/ChallengePool';
 
-export { PerfType, PoolOpcodes, PoolState, RefundReason } from '../../../contracts/wrappers/pool-opcodes';
+export {
+    PerfType,
+    PoolErrors,
+    PoolOpcodes,
+    PoolState,
+    RefundReason,
+    ScorePoints,
+} from '../../../contracts/wrappers/pool-opcodes';

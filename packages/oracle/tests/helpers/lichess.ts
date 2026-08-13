@@ -1,5 +1,7 @@
 import type {
+    GameQuery,
     LichessClient,
+    LichessGame,
     LichessRatingHistory,
     LichessTokenResponse,
     LichessUser,
@@ -18,15 +20,26 @@ export class StubLichessClient implements LichessClient {
     users = new Map<string, LichessUser>();
     histories = new Map<string, LichessRatingHistory>();
     tokens = new Map<string, string>();
+    games = new Map<string, LichessGame[]>();
 
     readonly calls: string[] = [];
+    /** The queries `streamGames` was asked, so a test can check the window that was requested. */
+    readonly gameQueries: GameQuery[] = [];
+    /** Ids actually handed out, which is how "the reader stopped early" is observable. */
+    readonly streamed: string[] = [];
     revoked: string[] = [];
     /** Set to make the next code exchange fail the way a spent code does. */
     exchangeFails = false;
+    /** Usernames whose export blows up, for the "one broken account" cases. */
+    gamesFailFor = new Set<string>();
 
     addUser(user: LichessUser, history: LichessRatingHistory = []): void {
         this.users.set(user.id, user);
         this.histories.set(user.id, history);
+    }
+
+    addGames(username: string, games: LichessGame[]): void {
+        this.games.set(username.toLowerCase(), games);
     }
 
     /** Makes `code` redeemable for a token that resolves to `lichessId`. */
@@ -59,6 +72,30 @@ export class StubLichessClient implements LichessClient {
     async getRatingHistory(username: string): Promise<LichessRatingHistory> {
         this.calls.push(`getRatingHistory:${username}`);
         return this.histories.get(username.toLowerCase()) ?? [];
+    }
+
+    /**
+     * Hands over the fixture oldest first, and applies none of the query's filters.
+     *
+     * That is on purpose: this stub is a source of games, not a second implementation of the
+     * API. Filtering here would mean every §3.1 test proved that the stub drops the game
+     * rather than that the rules do. Only the ordering is honoured, because the ordering is a
+     * promise the scoring rules rely on.
+     */
+    async *streamGames(query: GameQuery): AsyncGenerator<LichessGame> {
+        this.calls.push(`streamGames:${query.username}`);
+        this.gameQueries.push(query);
+        if (this.gamesFailFor.has(query.username.toLowerCase())) {
+            throw new Error(`stub: the export of ${query.username} is unavailable`);
+        }
+
+        const games = [...(this.games.get(query.username.toLowerCase()) ?? [])].sort(
+            (left, right) => left.createdAt - right.createdAt,
+        );
+        for (const game of games) {
+            this.streamed.push(game.id);
+            yield game;
+        }
     }
 
     async exchangeCode(params: { code: string; codeVerifier: string }): Promise<LichessTokenResponse> {

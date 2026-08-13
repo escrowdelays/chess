@@ -9,6 +9,7 @@ import type { LinkingService } from '../links/service';
 import type { AccountLink } from '../links/store';
 import { checkEligibility, RatingSnapshot } from '../rating/eligibility';
 import { AnchorOptions } from '../rating/anchor';
+import type { SeatLedger } from './ledger';
 import { lichessIdHash } from './lichess-id';
 
 export type PermitDecision =
@@ -67,6 +68,8 @@ export class PermitService {
             lichess: LichessClient;
             now: () => number;
             oracleKeys: { publicKey: Buffer; secretKey: Buffer };
+            /** Records who was cleared for which pool; scoring reads it back after `endsAt`. */
+            ledger: SeatLedger;
         },
         private readonly config: PermitConfig,
     ) {}
@@ -161,6 +164,16 @@ export class PermitService {
             },
             this.deps.oracleKeys.secretKey,
         );
+
+        // Written before the permit is handed over, not after the buy-in lands: the oracle
+        // never sees the buy-in, and a hash on chain cannot be turned back into a login.
+        await this.deps.ledger.record({
+            poolAddress: pool.address.toRawString(),
+            tonAddress: request.tonAddress.toRawString(),
+            lichessId: link.lichessId,
+            username: link.username,
+            issuedAt: this.deps.now(),
+        });
 
         return {
             payload: payload.toBoc().toString('base64'),

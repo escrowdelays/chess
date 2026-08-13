@@ -3,6 +3,7 @@ import { TonClient } from '@ton/ton';
 import type { Express } from 'express';
 
 import { TonPoolReader } from './chain/pool-reader';
+import { TonPoolWriter } from './chain/pool-writer';
 import type { OracleConfig } from './config';
 import { HttpLichessClient } from './lichess/http-client';
 import { RateLimitedFetcher, realSleep } from './lichess/rate-limit';
@@ -10,19 +11,30 @@ import { LinkingService } from './links/service';
 import { FileLinkStore } from './links/store';
 import { buildApp } from './http/app';
 import { createLogger, type Logger } from './logger';
+import { FileSeatLedger } from './permits/ledger';
 import { PermitService } from './permits/service';
+import { ScoringService } from './scoring/service';
+import { PoolWatcher } from './scoring/watcher';
+
+export type AssembledOracle = {
+    app: Express;
+    oraclePublicKey: Buffer;
+    /** Pools must name this address as their oracle, or nothing this service sends will land. */
+    oracleAddress: string;
+    watcher: PoolWatcher;
+};
 
 /**
  * Wires the service together from real implementations.
  *
  * Every collaborator is an interface with a stub in the test suite, and this is the only file
  * that knows which concrete one is used in production — which is what lets the tests cover the
- * rating rules and the API without touching Lichess or the chain.
+ * rating rules, the scoring rules and the API without touching Lichess or the chain.
  */
 export async function assembleApp(
     config: OracleConfig,
     logger: Logger = createLogger(),
-): Promise<{ app: Express; oraclePublicKey: Buffer }> {
+): Promise<AssembledOracle> {
     const oracleKeys = await mnemonicToPrivateKey(config.oracleMnemonic);
 
     const fetcher = new RateLimitedFetcher(
@@ -40,6 +52,7 @@ export async function assembleApp(
 
     const lichess = new HttpLichessClient(config.lichess.baseUrl, fetcher);
     const store = await FileLinkStore.open(config.linkStorePath);
+    const ledger = await FileSeatLedger.open(config.seatLedgerPath);
     const nowSeconds = () => Math.floor(Date.now() / 1000);
 
     const linking = new LinkingService(
@@ -52,21 +65,45 @@ export async function assembleApp(
         },
     );
 
-    const reader = new TonPoolReader(new TonClient({ endpoint: config.ton.endpoint, apiKey: config.ton.apiKey }));
+    const client = new TonClient({ endpoint: config.ton.endpoint, apiKey: config.ton.apiKey });
+    const reader = new TonPoolReader(client);
+    const writer = new TonPoolWriter(client, oracleKeys, config.writer);
 
     const permits = new PermitService(
-        { reader, links: linking, lichess, now: nowSeconds, oracleKeys },
+        { reader, links: linking, lichess, now: nowSeconds, oracleKeys, ledger },
         { ttlSeconds: config.permitTtlSeconds, anchorOptions: config.anchor },
     );
+
+    const scoring = new ScoringService(
+        { reader, writer, links: store, ledger, lichess, now: nowSeconds, sleep: realSleep, logger },
+        config.scoring,
+    );
+
+    const watcher = new PoolWatcher(
+        { reader, scoring, ledger, now: nowSeconds, logger },
+        { intervalMs: config.watcher.intervalMs || 60_000, extraPools: config.watcher.pools },
+    );
+    if (config.watcher.intervalMs > 0) {
+        watcher.start();
+    }
 
     const app = buildApp({
         linking,
         permits,
+        scoring,
         oraclePublicKey: oracleKeys.publicKey,
+        oracleWalletAddress: writer.address,
         logger,
         webAppUrl: config.webAppUrl,
+        corsOrigins: config.corsOrigins,
         requestsPerMinute: config.requestsPerMinute,
+        adminToken: config.adminToken,
     });
 
-    return { app, oraclePublicKey: oracleKeys.publicKey };
+    return {
+        app,
+        oraclePublicKey: oracleKeys.publicKey,
+        oracleAddress: writer.address.toString(),
+        watcher,
+    };
 }

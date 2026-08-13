@@ -5,6 +5,7 @@ import { PoolState } from '../src/chain/contract-wrappers';
 import { ErrorCode } from '../src/errors';
 import { LinkingService } from '../src/links/service';
 import { MemoryLinkStore } from '../src/links/store';
+import { MemorySeatLedger } from '../src/permits/ledger';
 import { lichessIdHash } from '../src/permits/lichess-id';
 import { PermitService } from '../src/permits/service';
 import { DAY_SECONDS } from '../src/rating/anchor';
@@ -83,12 +84,13 @@ function setup(options: SetupOptions = {}) {
         },
     );
 
+    const ledger = new MemorySeatLedger();
     const permits = new PermitService(
-        { reader, links, lichess, now, oracleKeys },
+        { reader, links, lichess, now, oracleKeys, ledger },
         { ttlSeconds: 900 },
     );
 
-    return { permits, lichess, store, reader, pool };
+    return { permits, lichess, store, reader, pool, ledger };
 }
 
 /** Reads the forward payload exactly the way ChallengePool.tolk reads it. */
