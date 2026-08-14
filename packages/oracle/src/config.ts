@@ -43,6 +43,17 @@ const schema = z.object({
     PERMIT_TTL_SECONDS: z.coerce.number().int().min(60).default(900),
 
     /**
+     * Domains a wallet may sign a `ton_proof` for — host and port, as the wallet reports them,
+     * not origins. Left empty it follows the app: whatever `WEB_APP_URL` and `CORS_ORIGINS`
+     * already allow, since those are the pages that can call this service at all.
+     */
+    TON_PROOF_DOMAINS: z.string().default(''),
+    /** How long a wallet signature stays good for, and therefore how long a challenge lives. */
+    TON_PROOF_TTL_SECONDS: z.coerce.number().int().min(60).default(900),
+    /** Tolerance for a wallet whose clock runs ahead of ours. */
+    TON_PROOF_CLOCK_SKEW_SECONDS: z.coerce.number().int().min(0).default(60),
+
+    /**
      * Participants per `SubmitResults`. The contract iterates the dictionary it is handed, so
      * this bounds the gas of one message; the whole point of chunking is that the oracle,
      * not the size of the pool, picks that bound.
@@ -91,6 +102,7 @@ export type OracleConfig = {
     seatLedgerPath: string;
     oauthSessionTtlSeconds: number;
     permitTtlSeconds: number;
+    proof: { allowedDomains: string[]; maxAgeSeconds: number; clockSkewSeconds: number };
     anchor: { windowDays: number; weekDays: number };
     requestsPerMinute: number;
     scoring: { chunkSize: number; settleAttempts: number; settleIntervalMs: number };
@@ -120,11 +132,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OracleConfig {
         throw new Error(`ORACLE_MNEMONIC must be 24 words, got ${words.length}`);
     }
 
+    const corsOrigins = parseOrigins(raw.CORS_ORIGINS, raw.WEB_APP_URL);
+
     return {
         port: raw.PORT,
         publicUrl: raw.PUBLIC_URL,
         webAppUrl: raw.WEB_APP_URL,
-        corsOrigins: parseOrigins(raw.CORS_ORIGINS, raw.WEB_APP_URL),
+        corsOrigins,
         lichess: {
             baseUrl: raw.LICHESS_BASE_URL,
             clientId: raw.LICHESS_CLIENT_ID,
@@ -139,6 +153,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OracleConfig {
         seatLedgerPath: raw.SEAT_LEDGER_PATH,
         oauthSessionTtlSeconds: raw.OAUTH_SESSION_TTL_SECONDS,
         permitTtlSeconds: raw.PERMIT_TTL_SECONDS,
+        proof: {
+            allowedDomains: parseProofDomains(raw.TON_PROOF_DOMAINS, corsOrigins),
+            maxAgeSeconds: raw.TON_PROOF_TTL_SECONDS,
+            clockSkewSeconds: raw.TON_PROOF_CLOCK_SKEW_SECONDS,
+        },
         anchor: { windowDays: raw.RATING_WINDOW_DAYS, weekDays: raw.RATING_WEEK_DAYS },
         requestsPerMinute: raw.REQUESTS_PER_MINUTE,
         scoring: {
@@ -194,6 +213,35 @@ function parseOrigins(value: string, webAppUrl?: string): string[] {
             return origin;
         });
     return [...new Set(listed)];
+}
+
+/**
+ * Domains for `ton_proof`, which are *hosts* and not origins: a wallet signs `localhost:5173`,
+ * with no scheme and no slash, so the two lists cannot be the same strings.
+ *
+ * Defaulting to the hosts of the allowed origins keeps one thing configured instead of two — an
+ * app that may call this service is an app whose wallets may sign in to it. An explicit list
+ * overrides that, which is what a borrowed `tonconnect-manifest.json` needs: the domain a wallet
+ * reports comes from the manifest it fetched, so it need not be a page this service ever serves.
+ */
+function parseProofDomains(value: string, corsOrigins: string[]): string[] {
+    const listed = value
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
+
+    if (listed.length > 0) {
+        for (const domain of listed) {
+            if (/^[a-z]+:\/\//i.test(domain) || domain.includes('/')) {
+                throw new Error(
+                    `TON_PROOF_DOMAINS takes host names, not URLs: "${domain}" should be its host and port only`,
+                );
+            }
+        }
+        return [...new Set(listed)];
+    }
+
+    return [...new Set(corsOrigins.map((origin) => new URL(origin).host))];
 }
 
 function parsePools(value: string): Address[] {

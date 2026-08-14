@@ -15,6 +15,7 @@ import { PermitService } from '../src/permits/service';
 import { DAY_SECONDS } from '../src/rating/anchor';
 import { blitzUser, historyEntry, StubLichessClient } from './helpers/lichess';
 import { addressOf, poolSnapshot, StubPoolReader, type PoolConfigInput } from './helpers/pool';
+import { PROOF_RULES } from './helpers/wallet';
 
 const oracleKeys = keyPairFromSeed(Buffer.alloc(32, 7));
 const strangerKeys = keyPairFromSeed(Buffer.alloc(32, 8));
@@ -85,6 +86,7 @@ function setup(options: SetupOptions = {}) {
             clientId: 'chesscrow-oracle',
             redirectUri: 'http://localhost:8787/auth/lichess/callback',
             sessionTtlSeconds: 600,
+            proof: PROOF_RULES,
         },
     );
 

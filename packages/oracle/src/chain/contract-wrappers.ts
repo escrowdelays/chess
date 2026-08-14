@@ -44,3 +44,11 @@ export {
     RefundReason,
     ScorePoints,
 } from '../../../contracts/wrappers/pool-opcodes';
+
+/**
+ * Not a contract layout, but a layout with the same problem: the runner signs `ton_proof` for
+ * wallets it owns and this service verifies proofs from wallets it does not, so the bytes have to
+ * be described once. The lowest package both of them depend on is this one.
+ */
+export { signTonProof, tonProofMessageHash } from '../../../contracts/wrappers/ton-proof';
+export type { SignedTonProof, TonProofMessage } from '../../../contracts/wrappers/ton-proof';

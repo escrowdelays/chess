@@ -9,6 +9,7 @@ import { LinkingService } from '../src/links/service';
 import { FileLinkStore, MemoryLinkStore, type AccountLink } from '../src/links/store';
 import { blitzUser, StubLichessClient } from './helpers/lichess';
 import { addressOf } from './helpers/pool';
+import { PROOF_RULES, testWallet, type TestWallet } from './helpers/wallet';
 
 const NOW = 1_800_000_000;
 
@@ -97,6 +98,8 @@ describe('the account binding table', () => {
 });
 
 describe('linking a wallet to a Lichess account', () => {
+    const wallet = testWallet(1, 'v4', NOW);
+
     const setup = (now: () => number = () => NOW) => {
         const lichess = new StubLichessClient();
         const store = new MemoryLinkStore();
@@ -107,9 +110,20 @@ describe('linking a wallet to a Lichess account', () => {
                 clientId: 'chesscrow-oracle',
                 redirectUri: 'http://localhost:8787/auth/lichess/callback',
                 sessionTtlSeconds: 600,
+                proof: PROOF_RULES,
             },
         );
         return { lichess, store, service };
+    };
+
+    /** Starting a login now takes a wallet signature, so every test walks both steps. */
+    const start = (service: LinkingService, signer: TestWallet = wallet, usernameHint?: string) => {
+        const challenge = service.challenge();
+        return service.start({
+            tonAddress: signer.address,
+            proof: signer.proofFor(challenge.payload),
+            usernameHint,
+        });
     };
 
     it('completes the flow and records the binding', async () => {
@@ -117,11 +131,11 @@ describe('linking a wallet to a Lichess account', () => {
         lichess.addUser(blitzUser({ id: 'alice' }));
         lichess.addCode('code-1', 'alice');
 
-        const started = service.start({ tonAddress: addressOf(1) });
+        const started = start(service);
         const link = await service.complete({ state: started.state, code: 'code-1' });
 
-        expect(link).toMatchObject({ tonAddress: addressOf(1).toRawString(), lichessId: 'alice' });
-        expect(await service.linkOf(addressOf(1))).toMatchObject({ lichessId: 'alice' });
+        expect(link).toMatchObject({ tonAddress: wallet.address.toRawString(), lichessId: 'alice' });
+        expect(await service.linkOf(wallet.address)).toMatchObject({ lichessId: 'alice' });
     });
 
     it('redeems the code with the verifier the challenge was derived from', async () => {
@@ -129,7 +143,7 @@ describe('linking a wallet to a Lichess account', () => {
         lichess.addUser(blitzUser({ id: 'alice' }));
         lichess.addCode('code-1', 'alice');
 
-        const started = service.start({ tonAddress: addressOf(1) });
+        const started = start(service);
         await service.complete({ state: started.state, code: 'code-1' });
 
         const exchange = lichess.calls.find((call) => call.startsWith('exchangeCode:'));
@@ -143,7 +157,7 @@ describe('linking a wallet to a Lichess account', () => {
         lichess.addUser(blitzUser({ id: 'alice' }));
         lichess.addCode('code-1', 'alice');
 
-        const started = service.start({ tonAddress: addressOf(1) });
+        const started = start(service);
         await service.complete({ state: started.state, code: 'code-1' });
 
         // A Lichess token lives for a year. Keeping one for every player who ever linked an
@@ -164,7 +178,7 @@ describe('linking a wallet to a Lichess account', () => {
         lichess.addUser(blitzUser({ id: 'alice' }));
         lichess.addCode('code-1', 'alice');
 
-        const started = service.start({ tonAddress: addressOf(1) });
+        const started = start(service);
         await service.complete({ state: started.state, code: 'code-1' });
 
         await expect(service.complete({ state: started.state, code: 'code-1' })).rejects.toMatchObject({
@@ -176,7 +190,7 @@ describe('linking a wallet to a Lichess account', () => {
         let now = NOW;
         const { service } = setup(() => now);
 
-        service.start({ tonAddress: addressOf(1) });
+        start(service);
         expect(service.pendingCount()).toBe(1);
 
         now += 601;
@@ -188,12 +202,12 @@ describe('linking a wallet to a Lichess account', () => {
         lichess.addUser(blitzUser({ id: 'cheater', tosViolation: true }));
         lichess.addCode('code-2', 'cheater');
 
-        const started = service.start({ tonAddress: addressOf(1) });
+        const started = start(service);
 
         await expect(service.complete({ state: started.state, code: 'code-2' })).rejects.toMatchObject({
             code: ErrorCode.TOS_VIOLATION,
         });
-        expect(await service.linkOf(addressOf(1))).toBeNull();
+        expect(await service.linkOf(wallet.address)).toBeNull();
     });
 
     it('names the missing binding when a permit is asked for without one', async () => {
@@ -203,16 +217,81 @@ describe('linking a wallet to a Lichess account', () => {
         await expect(service.requireLink(addressOf(3))).rejects.toMatchObject({ code: ErrorCode.NOT_LINKED });
     });
 
+    /**
+     * The refusals below are what the binding is worth. Until this existed, `tonAddress` was a
+     * field the client filled in, so anyone could bind their own Lichess account to a stranger's
+     * wallet and the stranger had to run the flow themselves to take it back.
+     */
+    it('refuses to start a login for a wallet that has not signed', () => {
+        const { service } = setup();
+        const challenge = service.challenge();
+        const impostor = testWallet(2, 'v4', NOW);
+
+        expect(() =>
+            service.start({ tonAddress: wallet.address, proof: impostor.proofFor(challenge.payload) }),
+        ).toThrow(expect.objectContaining({ code: ErrorCode.TON_PROOF_INVALID }));
+    });
+
+    it('refuses a challenge it never issued', () => {
+        const { service } = setup();
+
+        expect(() => service.start({ tonAddress: wallet.address, proof: wallet.proofFor('made-up') })).toThrow(
+            expect.objectContaining({ code: ErrorCode.UNKNOWN_CHALLENGE }),
+        );
+    });
+
+    it('spends a challenge on first use, so a captured proof cannot be replayed', () => {
+        const { service } = setup();
+        const challenge = service.challenge();
+        const proof = wallet.proofFor(challenge.payload);
+
+        service.start({ tonAddress: wallet.address, proof });
+
+        expect(() => service.start({ tonAddress: wallet.address, proof })).toThrow(
+            expect.objectContaining({ code: ErrorCode.UNKNOWN_CHALLENGE }),
+        );
+    });
+
+    // Even a wrong signature spends it: otherwise the challenge is something an attacker can keep
+    // trying signatures against for as long as it lives.
+    it('spends a challenge on a failed attempt too', () => {
+        const { service } = setup();
+        const challenge = service.challenge();
+        const proof = wallet.proofFor(challenge.payload);
+        proof.signature = Buffer.alloc(64).toString('base64');
+
+        expect(() => service.start({ tonAddress: wallet.address, proof })).toThrow(
+            expect.objectContaining({ code: ErrorCode.TON_PROOF_INVALID }),
+        );
+        expect(() => service.start({ tonAddress: wallet.address, proof: wallet.proofFor(challenge.payload) })).toThrow(
+            expect.objectContaining({ code: ErrorCode.UNKNOWN_CHALLENGE }),
+        );
+    });
+
+    it('forgets a challenge nobody signed', () => {
+        let now = NOW;
+        const { service } = setup(() => now);
+
+        const challenge = service.challenge();
+        expect(service.challengeCount()).toBe(1);
+
+        now += 901;
+        expect(service.challengeCount()).toBe(0);
+        expect(() => service.start({ tonAddress: wallet.address, proof: wallet.proofFor(challenge.payload) })).toThrow(
+            expect.objectContaining({ code: ErrorCode.UNKNOWN_CHALLENGE }),
+        );
+    });
+
     it('recognises the same wallet whichever way its address is spelled', async () => {
         const { lichess, service } = setup();
         lichess.addUser(blitzUser({ id: 'alice' }));
         lichess.addCode('code-1', 'alice');
 
-        const started = service.start({ tonAddress: addressOf(1) });
+        const started = start(service);
         await service.complete({ state: started.state, code: 'code-1' });
 
-        const bounceable = Address.parse(addressOf(1).toString({ bounceable: true }));
-        const nonBounceable = Address.parse(addressOf(1).toString({ bounceable: false, urlSafe: true }));
+        const bounceable = Address.parse(wallet.address.toString({ bounceable: true }));
+        const nonBounceable = Address.parse(wallet.address.toString({ bounceable: false, urlSafe: true }));
 
         expect(await service.linkOf(bounceable)).not.toBeNull();
         expect(await service.linkOf(nonBounceable)).not.toBeNull();

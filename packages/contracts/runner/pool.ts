@@ -151,7 +151,7 @@ export async function joinPool(
     lichessUsername: string,
 ): Promise<void> {
     log.step(`${actor.name} enters as ${lichessUsername}`);
-    await runner.oracle.linkAccount(actor.address, lichessUsername);
+    await runner.oracle.linkAccount(actor, lichessUsername);
 
     // The oracle reads the pool's rules off the chain before it signs anything, so its endpoint
     // is as exposed to a Toncenter outage as the runner's own reads are — and a burst there used

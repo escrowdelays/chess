@@ -54,7 +54,7 @@ export async function preflight(runner: Runner, checkServices = true): Promise<v
     // is the oracle. Claiming asks it for nothing — the permit is spent, the score is on the
     // chain — so the checks that need it are skipped rather than the command being unusable.
     if (checkServices) {
-        await assertOracleUsesStand(runner.oracle, runner.stand, runner.config.standUrl, runner.actors[0].address);
+        await assertOracleUsesStand(runner.oracle, runner.stand, runner.config.standUrl, runner.actors[0]);
 
         const [factory, health] = await Promise.all([runner.chain.factory(), runner.oracle.health()]);
         check(

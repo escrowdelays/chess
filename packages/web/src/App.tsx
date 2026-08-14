@@ -9,6 +9,7 @@ import { CreatePoolPage } from './pages/CreatePoolPage';
 import { HomePage } from './pages/HomePage';
 import { PoolPage } from './pages/PoolPage';
 import { useToasts } from './ui/toasts';
+import { watchWalletProof } from './wallet-proof';
 
 /**
  * Picks up the outcome of a Lichess login.
@@ -49,7 +50,7 @@ function useLichessReturn(): void {
 export default function App() {
     const route = useRoute();
     const { language, setLanguage, t } = useI18n();
-    const [, setTonConnectOptions] = useTonConnectUI();
+    const [tonConnectUI, setTonConnectOptions] = useTonConnectUI();
     useLichessReturn();
 
     const { network, oracleUrl } = settings();
@@ -57,6 +58,10 @@ export default function App() {
     useEffect(() => {
         setTonConnectOptions({ language });
     }, [language, setTonConnectOptions]);
+
+    // Set up here rather than on the binding card: a wallet signs only while it connects, and the
+    // connect button lives in this header, on every page.
+    useEffect(() => watchWalletProof(tonConnectUI), [tonConnectUI]);
 
     return (
         <div className="app">

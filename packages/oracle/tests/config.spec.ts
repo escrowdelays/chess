@@ -34,3 +34,45 @@ describe('the origins the web app may call from', () => {
         expect(() => loadConfig({ ...base, CORS_ORIGINS: 'file:///tmp/app' })).toThrow(/not an http\(s\) URL/);
     });
 });
+
+/**
+ * The same values one layer down, and deliberately not the same strings: a wallet signs a host,
+ * with no scheme, so a list of origins cannot be reused as a list of proof domains.
+ */
+describe('the domains a wallet may sign in from', () => {
+    it('follows the app when nothing is configured, keeping the port and dropping the scheme', () => {
+        const config = loadConfig({
+            ...base,
+            WEB_APP_URL: 'http://localhost:5173/',
+            CORS_ORIGINS: 'https://demo.example',
+        });
+
+        expect(config.proof.allowedDomains).toEqual(['localhost:5173', 'demo.example']);
+    });
+
+    /**
+     * An app that borrows somebody else's `tonconnect-manifest.json` gets proofs signed for
+     * *that* domain, which is a page this service does not serve and must not have to allow.
+     */
+    it('takes an explicit list instead, even for a domain no page here is served from', () => {
+        const config = loadConfig({
+            ...base,
+            WEB_APP_URL: 'http://localhost:5173',
+            TON_PROOF_DOMAINS: 'ton-connect.github.io, localhost:5173',
+        });
+
+        expect(config.proof.allowedDomains).toEqual(['ton-connect.github.io', 'localhost:5173']);
+    });
+
+    it('refuses a domain typed as a URL, which would never equal what a wallet reports', () => {
+        expect(() => loadConfig({ ...base, TON_PROOF_DOMAINS: 'https://demo.example' })).toThrow(
+            /host names, not URLs/,
+        );
+        expect(() => loadConfig({ ...base, TON_PROOF_DOMAINS: 'demo.example/app' })).toThrow(/host names, not URLs/);
+    });
+
+    /** Nothing configured anywhere means nobody can bind an account; startup says so out loud. */
+    it('allows nobody by default', () => {
+        expect(loadConfig(base).proof.allowedDomains).toEqual([]);
+    });
+});

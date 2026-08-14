@@ -255,13 +255,30 @@ export const scenarios: Scenario[] = [
                 quarantinePeriod: 0,
             });
 
+            // Refused before Lichess is even involved: a proof the challenger's wallet signed,
+            // presented for the creator's address. Until the oracle checked this, the address on
+            // a binding was simply whatever the client typed.
+            await refusedAt(
+                'the door',
+                'TON_PROOF_INVALID',
+                () =>
+                    runner.oracle.linkAccount(
+                        {
+                            address: creator.address,
+                            tonProof: (payload, domain) => challenger.tonProof(payload, domain),
+                        },
+                        'whitepawn',
+                    ),
+                'a wallet signature from somebody else',
+            );
+
             // Refused while binding the account: the oracle will not even record a binding for
             // an account in this state, so there is nothing to ask a permit about.
             for (const [username, expected] of [
                 ['flagged', 'TOS_VIOLATION'],
                 ['closedaccount', 'ACCOUNT_CLOSED'],
             ] as const) {
-                await refusedAt('the door', expected, () => runner.oracle.linkAccount(creator.address, username), username);
+                await refusedAt('the door', expected, () => runner.oracle.linkAccount(creator, username), username);
             }
 
             // Refused while asking for a permit: the account is fine, the player is not — for
@@ -277,7 +294,7 @@ export const scenarios: Scenario[] = [
                     'the permit',
                     expected,
                     async () => {
-                        await runner.oracle.linkAccount(creator.address, username);
+                        await runner.oracle.linkAccount(creator, username);
                         await runner.oracle.permit(pool.address, creator.address);
                     },
                     username,

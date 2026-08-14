@@ -21,6 +21,8 @@ export type AppDeps = {
     oraclePublicKey: Buffer;
     /** The address pools must name as their oracle for anything this service sends to land. */
     oracleWalletAddress: Address;
+    /** Domains a wallet may sign a `ton_proof` for; reported by `/health`. */
+    tonProofDomains: string[];
     logger: Logger;
     /** Where to bounce the browser after a login; unset means the callback answers JSON. */
     webAppUrl?: string;
@@ -32,8 +34,29 @@ export type AppDeps = {
     nowMs?: () => number;
 };
 
+/**
+ * A `TonProofItemReply` plus the two fields that arrive with the address item next to it.
+ *
+ * Bounded field by field even though the body as a whole is already capped: these are strings
+ * that get parsed as a cell, a key and a signature, and a size that cannot be exceeded is one
+ * fewer thing for those parsers to be careful about.
+ */
+const proofBody = z.object({
+    timestamp: z.coerce.number().int().min(0),
+    domain: z.object({
+        lengthBytes: z.coerce.number().int().min(0).max(4096),
+        value: z.string().min(1).max(253),
+    }),
+    signature: z.string().min(1).max(256),
+    payload: z.string().min(1).max(256),
+    stateInit: z.string().min(1).max(4096),
+    publicKey: z.string().min(1).max(128).optional(),
+});
+
 const startBody = z.object({
     tonAddress: z.string().min(1),
+    /** What the wallet signed to show the address above is really its own. */
+    proof: proofBody,
     /** Prefills the Lichess login form; purely a convenience. */
     usernameHint: z.string().min(1).max(64).optional(),
 });
@@ -75,19 +98,37 @@ export function buildApp(deps: AppDeps): Express {
             oraclePublicKey: deps.oraclePublicKey.toString('hex'),
             /** And with this address, or the score this service publishes will not be accepted. */
             oracleAddress: deps.oracleWalletAddress.toString(),
+            /**
+             * Which domains a wallet may sign in from. Published because it is configuration
+             * rather than a secret, and because a client that signed for the wrong one has no
+             * other way to find out — the runner, which has no browser, picks its domain here.
+             */
+            tonProofDomains: deps.tonProofDomains,
         });
+    });
+
+    /**
+     * Step zero of linking: a nonce for the wallet to sign.
+     *
+     * Separate from `/links/start` because of when TON Connect needs it — the payload goes into
+     * the connection request, before a connection exists, while the binding is asked for after.
+     */
+    app.post('/links/challenge', throttle, (_req, res) => {
+        res.json(deps.linking.challenge());
     });
 
     /**
      * Step one of linking: hand back a Lichess authorization URL for this wallet.
      *
-     * The verifier stays here and the state is what ties the callback to this request, so the
-     * URL is safe to hand to the browser.
+     * The wallet must have signed the challenge above for the address it names, or this is a
+     * request to bind somebody else's wallet. The verifier stays here and the state is what ties
+     * the callback to this request, so the URL is safe to hand to the browser.
      */
     app.post('/links/start', throttle, (req, res) => {
         const body = parse(startBody, req.body);
         const started = deps.linking.start({
             tonAddress: parseAddress(body.tonAddress, 'tonAddress'),
+            proof: body.proof,
             usernameHint: body.usernameHint,
         });
         res.json(started);

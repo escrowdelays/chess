@@ -62,6 +62,7 @@ export async function assembleApp(
             clientId: config.lichess.clientId,
             redirectUri: config.lichess.redirectUri,
             sessionTtlSeconds: config.oauthSessionTtlSeconds,
+            proof: config.proof,
         },
     );
 
@@ -93,6 +94,7 @@ export async function assembleApp(
         scoring,
         oraclePublicKey: oracleKeys.publicKey,
         oracleWalletAddress: writer.address,
+        tonProofDomains: config.proof.allowedDomains,
         logger,
         webAppUrl: config.webAppUrl,
         corsOrigins: config.corsOrigins,

@@ -13,10 +13,13 @@ import { DAY_SECONDS } from '../src/rating/anchor';
 import { ScoringService } from '../src/scoring/service';
 import { blitzUser, historyEntry, StubLichessClient } from './helpers/lichess';
 import { addressOf, poolSnapshot, StubPoolReader, StubPoolWriter } from './helpers/pool';
+import { PROOF_RULES, testWallet } from './helpers/wallet';
 
 const oracleKeys = keyPairFromSeed(Buffer.alloc(32, 7));
 const NOW = 1_800_000_000;
-const PLAYER = addressOf(1);
+// A real wallet, because starting a login now means signing a challenge with its key.
+const PLAYER_WALLET = testWallet(1, 'v4', NOW);
+const PLAYER = PLAYER_WALLET.address;
 const POOL = addressOf(7);
 
 function setup(
@@ -57,6 +60,7 @@ function setup(
             clientId: 'chesscrow-oracle',
             redirectUri: 'http://localhost:8787/auth/lichess/callback',
             sessionTtlSeconds: 600,
+            proof: PROOF_RULES,
         },
     );
     const ledger = new MemorySeatLedger();
@@ -77,6 +81,7 @@ function setup(
         scoring,
         oraclePublicKey: oracleKeys.publicKey,
         oracleWalletAddress: writer.address,
+        tonProofDomains: PROOF_RULES.allowedDomains,
         logger: silentLogger,
         webAppUrl: options.webAppUrl,
         corsOrigins: options.corsOrigins,
@@ -87,9 +92,20 @@ function setup(
     return { app, lichess, linking, store, ledger, writer };
 }
 
+/**
+ * A `/links/start` body for the player, with the challenge taken from the service directly.
+ *
+ * In a browser the challenge comes from `POST /links/challenge`; taking it in process keeps the
+ * tests below to one HTTP call per start, which matters where the throttle is counting.
+ */
+function startFor(linking: LinkingService, wallet = PLAYER_WALLET) {
+    const challenge = linking.challenge();
+    return { tonAddress: wallet.address.toString(), proof: wallet.proofFor(challenge.payload) };
+}
+
 /** Walks the OAuth flow the way a browser would, and returns the resulting binding. */
-async function linkAlice(app: ReturnType<typeof setup>['app']) {
-    const started = await request(app).post('/links/start').send({ tonAddress: PLAYER.toString() }).expect(200);
+async function linkAlice(app: ReturnType<typeof setup>['app'], linking: LinkingService) {
+    const started = await request(app).post('/links/start').send(startFor(linking)).expect(200);
     return request(app)
         .get('/auth/lichess/callback')
         .query({ code: 'code-1', state: started.body.state })
@@ -106,6 +122,7 @@ describe('GET /health', () => {
             status: 'ok',
             oraclePublicKey: oracleKeys.publicKey.toString('hex'),
             oracleAddress: writer.address.toString(),
+            tonProofDomains: PROOF_RULES.allowedDomains,
         });
     });
 });
@@ -145,12 +162,21 @@ describe('the scoring endpoints', () => {
 });
 
 describe('linking over HTTP', () => {
-    it('hands back a Lichess URL to send the player to', async () => {
+    it('hands out a challenge for the wallet to sign', async () => {
         const { app } = setup();
+
+        const response = await request(app).post('/links/challenge').expect(200);
+
+        expect(response.body.payload).toEqual(expect.any(String));
+        expect(response.body.expiresAt).toBe(NOW + PROOF_RULES.maxAgeSeconds);
+    });
+
+    it('hands back a Lichess URL to send the player to', async () => {
+        const { app, linking } = setup();
 
         const response = await request(app)
             .post('/links/start')
-            .send({ tonAddress: PLAYER.toString(), usernameHint: 'alice' })
+            .send({ ...startFor(linking), usernameHint: 'alice' })
             .expect(200);
 
         const url = new URL(response.body.authorizationUrl);
@@ -160,17 +186,40 @@ describe('linking over HTTP', () => {
     });
 
     it('rejects an address that is not an address before starting anything', async () => {
-        const { app } = setup();
+        const { app, linking } = setup();
 
-        const response = await request(app).post('/links/start').send({ tonAddress: 'not-an-address' }).expect(400);
+        const response = await request(app)
+            .post('/links/start')
+            .send({ ...startFor(linking), tonAddress: 'not-an-address' })
+            .expect(400);
 
         expect(response.body.error).toBe(ErrorCode.BAD_REQUEST);
     });
 
-    it('records the binding when Lichess sends the player back', async () => {
+    it('refuses a start with no wallet signature at all', async () => {
         const { app } = setup();
 
-        const callback = await linkAlice(app);
+        const response = await request(app).post('/links/start').send({ tonAddress: PLAYER.toString() }).expect(400);
+
+        expect(response.body.error).toBe(ErrorCode.BAD_REQUEST);
+    });
+
+    it('reports a wallet signing for the wrong address as a refusal', async () => {
+        const { app, linking } = setup();
+        const impostor = testWallet(2, 'v4', NOW);
+
+        const response = await request(app)
+            .post('/links/start')
+            .send({ ...startFor(linking, impostor), tonAddress: PLAYER.toString() })
+            .expect(400);
+
+        expect(response.body.error).toBe(ErrorCode.TON_PROOF_INVALID);
+    });
+
+    it('records the binding when Lichess sends the player back', async () => {
+        const { app, linking } = setup();
+
+        const callback = await linkAlice(app, linking);
         expect(callback.body.linked).toMatchObject({ username: 'alice' });
 
         const link = await request(app).get(`/links/${PLAYER.toString()}`).expect(200);
@@ -208,9 +257,9 @@ describe('linking over HTTP', () => {
     });
 
     it('sends the browser back to the web app when one is configured', async () => {
-        const { app } = setup({ webAppUrl: 'http://localhost:5173/pools' });
+        const { app, linking } = setup({ webAppUrl: 'http://localhost:5173/pools' });
 
-        const started = await request(app).post('/links/start').send({ tonAddress: PLAYER.toString() });
+        const started = await request(app).post('/links/start').send(startFor(linking));
         const response = await request(app)
             .get('/auth/lichess/callback')
             .query({ code: 'code-1', state: started.body.state })
@@ -235,8 +284,8 @@ describe('linking over HTTP', () => {
 
 describe('permits over HTTP', () => {
     it('issues one for a linked, eligible wallet', async () => {
-        const { app } = setup();
-        await linkAlice(app);
+        const { app, linking } = setup();
+        await linkAlice(app, linking);
 
         const response = await request(app)
             .post('/permits')
@@ -263,8 +312,8 @@ describe('permits over HTTP', () => {
     });
 
     it('answers 404 for a pool that is not there', async () => {
-        const { app } = setup();
-        await linkAlice(app);
+        const { app, linking } = setup();
+        await linkAlice(app, linking);
 
         const response = await request(app)
             .post('/permits')
@@ -275,8 +324,8 @@ describe('permits over HTTP', () => {
     });
 
     it('answers the same question without signing anything', async () => {
-        const { app } = setup();
-        await linkAlice(app);
+        const { app, linking } = setup();
+        await linkAlice(app, linking);
 
         const response = await request(app)
             .get(`/pools/${POOL.toString()}/eligibility/${PLAYER.toString()}`)
@@ -303,11 +352,11 @@ describe('permits over HTTP', () => {
 
 describe('the service protects its Lichess quota', () => {
     it('throttles a client that asks too often', async () => {
-        const { app } = setup({ requestsPerMinute: 2 });
+        const { app, linking } = setup({ requestsPerMinute: 2 });
 
-        await request(app).post('/links/start').send({ tonAddress: PLAYER.toString() }).expect(200);
-        await request(app).post('/links/start').send({ tonAddress: PLAYER.toString() }).expect(200);
-        const third = await request(app).post('/links/start').send({ tonAddress: PLAYER.toString() }).expect(429);
+        await request(app).post('/links/start').send(startFor(linking)).expect(200);
+        await request(app).post('/links/start').send(startFor(linking)).expect(200);
+        const third = await request(app).post('/links/start').send(startFor(linking)).expect(429);
 
         expect(third.body.error).toBe(ErrorCode.TOO_MANY_REQUESTS);
     });

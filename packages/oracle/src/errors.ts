@@ -19,6 +19,11 @@ export const ErrorCode = {
 
     // account binding
     NOT_LINKED: 'NOT_LINKED',
+    /** The wallet signature does not hold up, so the address stays a claim rather than a fact. */
+    TON_PROOF_INVALID: 'TON_PROOF_INVALID',
+    /** These two are cured by connecting the wallet again, which costs one click. */
+    TON_PROOF_EXPIRED: 'TON_PROOF_EXPIRED',
+    UNKNOWN_CHALLENGE: 'UNKNOWN_CHALLENGE',
 
     // the account itself
     ACCOUNT_CLOSED: 'ACCOUNT_CLOSED',

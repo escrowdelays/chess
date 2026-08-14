@@ -1,7 +1,8 @@
-import { Address, type Sender } from '@ton/core';
+import { Address, beginCell, storeStateInit, type Sender } from '@ton/core';
 import type { KeyPair } from '@ton/crypto';
 import { TonClient, WalletContractV4 } from '@ton/ton';
 
+import { signTonProof } from '../wrappers/ton-proof';
 import { log, sleep } from './log';
 import { readAgain, reasonOf } from './retry';
 
@@ -18,8 +19,9 @@ import { readAgain, reasonOf } from './retry';
 export class Actor {
     readonly address: Address;
 
+    private readonly contract: WalletContractV4;
     private readonly wallet;
-    private readonly secretKey: Buffer;
+    private readonly keys: KeyPair;
     private queue: Promise<unknown> = Promise.resolve();
 
     constructor(
@@ -27,9 +29,28 @@ export class Actor {
         keys: KeyPair,
         client: TonClient,
     ) {
-        this.wallet = client.open(WalletContractV4.create({ workchain: 0, publicKey: keys.publicKey }));
-        this.secretKey = keys.secretKey;
+        this.contract = WalletContractV4.create({ workchain: 0, publicKey: keys.publicKey });
+        this.wallet = client.open(this.contract);
+        this.keys = keys;
         this.address = this.wallet.address;
+    }
+
+    /**
+     * The `ton_proof` a real player's wallet signs when it connects to the app.
+     *
+     * Here it is signed outright, because the runner holds the key and has no wallet to tap. The
+     * layout comes from `wrappers/ton-proof.ts`, which is the same module the oracle verifies
+     * with — the point being that a run fails if the two ever drift apart.
+     */
+    tonProof(payload: string, domain: string) {
+        return {
+            ...signTonProof(
+                { address: this.address, domain, timestamp: Math.floor(Date.now() / 1000), payload },
+                this.keys.secretKey,
+            ),
+            stateInit: beginCell().store(storeStateInit(this.contract.init)).endCell().toBoc().toString('base64'),
+            publicKey: this.keys.publicKey.toString('hex'),
+        };
     }
 
     /**
@@ -60,7 +81,7 @@ export class Actor {
         for (let attempt = 1; attempt <= attempts; attempt++) {
             let refused: unknown;
             try {
-                await run(this.wallet.sender(this.secretKey));
+                await run(this.wallet.sender(this.keys.secretKey));
             } catch (cause) {
                 refused = cause;
             }

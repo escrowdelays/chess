@@ -58,13 +58,36 @@ export type ScoreLine = {
     failure?: string;
 };
 
+/**
+ * Whoever can prove an address is theirs — an `Actor` in a run, a Tonkeeper in real life.
+ *
+ * Taken as an interface so this module needs nothing from `actor.ts`, and so a scenario that
+ * wants to present a *wrong* signature can pass anything that signs.
+ */
+export type ProofSigner = {
+    address: Address;
+    tonProof(payload: string, domain: string): TonProof;
+};
+
+type TonProof = {
+    timestamp: number;
+    domain: { lengthBytes: number; value: string };
+    signature: string;
+    payload: string;
+    stateInit: string;
+    publicKey?: string;
+};
+
 export class Oracle {
+    /** Asked once: it is configuration, and every login the run starts signs for it. */
+    private domain?: Promise<string>;
+
     constructor(
         private readonly baseUrl: string,
         private readonly adminToken?: string,
     ) {}
 
-    async health(): Promise<{ oraclePublicKey: string; oracleAddress: string }> {
+    async health(): Promise<{ oraclePublicKey: string; oracleAddress: string; tonProofDomains?: string[] }> {
         return this.json('GET', '/health');
     }
 
@@ -75,10 +98,8 @@ export class Oracle {
      * question. The login started here is never completed and is forgotten when it expires;
      * it does not touch an existing binding, because a binding is only written on the callback.
      */
-    async lichessOrigin(asking: Address): Promise<string> {
-        const started = await this.json<{ authorizationUrl: string }>('POST', '/links/start', {
-            tonAddress: asking.toString(),
-        });
+    async lichessOrigin(asking: ProofSigner): Promise<string> {
+        const started = await this.startLink(asking);
         return new URL(started.authorizationUrl).origin;
     }
 
@@ -91,11 +112,8 @@ export class Oracle {
      * and the PKCE verifier never leaves the oracle — which is the property being relied on,
      * not worked around.
      */
-    async linkAccount(tonAddress: Address, username: string): Promise<void> {
-        const started = await this.json<{ authorizationUrl: string }>('POST', '/links/start', {
-            tonAddress: tonAddress.toString(),
-            usernameHint: username,
-        });
+    async linkAccount(player: ProofSigner, username: string): Promise<void> {
+        const started = await this.startLink(player, username);
 
         const consent = await fetch(started.authorizationUrl, { redirect: 'manual' });
         const callbackUrl = consent.headers.get('location');
@@ -132,6 +150,44 @@ export class Oracle {
                 callback.status,
             );
         }
+    }
+
+    /**
+     * The two calls a browser makes to begin a login: a challenge, then the login itself.
+     *
+     * Signing here is the runner standing in for a wallet, and it is the one part of the flow
+     * that has no browser in it — the oracle refuses a start without a signature, so a run that
+     * skipped this would fail at the door rather than test anything.
+     */
+    private async startLink(player: ProofSigner, usernameHint?: string): Promise<{ authorizationUrl: string }> {
+        const challenge = await this.json<{ payload: string }>('POST', '/links/challenge');
+        return this.json('POST', '/links/start', {
+            tonAddress: player.address.toString(),
+            proof: player.tonProof(challenge.payload, await this.proofDomain()),
+            ...(usernameHint ? { usernameHint } : {}),
+        });
+    }
+
+    private async proofDomain(): Promise<string> {
+        this.domain ??= this.askForDomain();
+        try {
+            return await this.domain;
+        } catch (cause) {
+            // A dropped `/health` must not poison every later login with a cached rejection.
+            this.domain = undefined;
+            throw cause;
+        }
+    }
+
+    private async askForDomain(): Promise<string> {
+        const domain = (await this.health()).tonProofDomains?.[0];
+        if (!domain) {
+            throw new Error(
+                `The oracle at ${this.baseUrl} accepts no ton_proof domains, so no account can be bound. ` +
+                    'Set WEB_APP_URL, CORS_ORIGINS or TON_PROOF_DOMAINS and restart it.',
+            );
+        }
+        return domain;
     }
 
     async permit(pool: Address, player: Address): Promise<IssuedPermit> {
@@ -263,7 +319,7 @@ export async function assertOracleUsesStand(
     oracle: Oracle,
     stand: Stand,
     standUrl: string,
-    asking: Address,
+    asking: ProofSigner,
 ): Promise<string> {
     const [health, scenario] = await Promise.all([oracle.health(), stand.scenario()]);
     const wants = await oracle.lichessOrigin(asking);

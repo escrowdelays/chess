@@ -6,20 +6,20 @@ import { describeOracleError, linkOf, startLink } from '../oracle/api';
 import { rememberReturnPath } from '../oauth-return';
 import { useToasts } from '../ui/toasts';
 import { useWallet } from '../wallet';
+import { forgetHeldProof, useHeldProof } from '../wallet-proof';
 import { Notice, Spinner } from '../ui/primitives';
 
 /**
  * The Lichess side of an entry: which account this wallet plays as.
  *
- * OAuth proves the account, not the wallet — the wallet is named by the app when the flow
- * starts. That asymmetry is why a repeated login moves an account to a new wallet instead of
- * being refused: otherwise anyone could park their own account on somebody else's address and
- * keep them out for good. Nothing can be spent either way, because a permit only works for a
- * buy-in sent from the address it was issued to.
+ * Both halves are proved: OAuth proves the Lichess account, and the `ton_proof` the wallet signed
+ * when it connected proves the address. A repeated login still moves an account to a new wallet
+ * rather than being refused — a player who changes wallets has to be able to bring their account
+ * along — but it can only be moved to a wallet whose key signed for it.
  */
 export function LichessAccountCard() {
     const { language, t } = useI18n();
-    const { address, connected, connect } = useWallet();
+    const { address, connected, connect, disconnect } = useWallet();
     const toasts = useToasts();
     const [hint, setHint] = useState('');
     const [starting, setStarting] = useState(false);
@@ -27,19 +27,31 @@ export function LichessAccountCard() {
     const load = useCallback(() => linkOf(address!), [address]);
     const link = useResource(address ? load : null, [address?.toString()]);
 
+    // A session the browser restored was never signed, and a wallet cannot be asked to sign after
+    // the fact — so binding needs a reconnect, and saying so beats a refusal from the oracle.
+    const proof = useHeldProof(address);
+
     const begin = async () => {
-        if (!address) return;
+        if (!address || !proof) return;
         setStarting(true);
         try {
-            const started = await startLink(address, hint.trim() || undefined);
+            const started = await startLink(address, proof, hint.trim() || undefined);
             // Kept so the callback, which can only return to one fixed URL, still lands the
             // player back on the page they left.
             rememberReturnPath();
             window.location.href = started.authorizationUrl;
         } catch (error) {
+            // The proof is spent either way, since the oracle consumes the challenge whether or
+            // not it liked the signature. Dropping it puts the card into "reconnect to bind".
+            forgetHeldProof();
             toasts.error(describeOracleError(error, language));
             setStarting(false);
         }
+    };
+
+    const reconnect = async () => {
+        await disconnect();
+        await connect();
     };
 
     return (
@@ -89,23 +101,37 @@ export function LichessAccountCard() {
                         </p>
                     )}
 
-                    <div className="row" style={{ marginTop: 12 }}>
-                        <input
-                            style={{ flex: 1, minWidth: 200 }}
-                            placeholder={t(
-                                'Lichess username (optional, prefills the login form)',
-                                'Имя пользователя Lichess (необязательно)',
-                            )}
-                            value={hint}
-                            onChange={(event) => setHint(event.target.value)}
-                        />
-                        <button className="btn" onClick={begin} disabled={starting}>
-                            {starting ? <Spinner /> : null}
-                            {link.data
-                                ? t('Bind a different account', 'Привязать другой аккаунт')
-                                : t('Bind a Lichess account', 'Привязать аккаунт Lichess')}
-                        </button>
-                    </div>
+                    {proof ? (
+                        <div className="row" style={{ marginTop: 12 }}>
+                            <input
+                                style={{ flex: 1, minWidth: 200 }}
+                                placeholder={t(
+                                    'Lichess username (optional, prefills the login form)',
+                                    'Имя пользователя Lichess (необязательно)',
+                                )}
+                                value={hint}
+                                onChange={(event) => setHint(event.target.value)}
+                            />
+                            <button className="btn" onClick={begin} disabled={starting}>
+                                {starting ? <Spinner /> : null}
+                                {link.data
+                                    ? t('Bind a different account', 'Привязать другой аккаунт')
+                                    : t('Bind a Lichess account', 'Привязать аккаунт Lichess')}
+                            </button>
+                        </div>
+                    ) : (
+                        <div className="row" style={{ marginTop: 12 }}>
+                            <span className="muted">
+                                {t(
+                                    'To bind an account, the wallet has to sign for this address. Reconnect it and approve the signature request.',
+                                    'Чтобы привязать аккаунт, кошелёк должен подписать этот адрес. Переподключите его и подтвердите запрос подписи.',
+                                )}
+                            </span>
+                            <button className="btn small" onClick={reconnect}>
+                                {t('Reconnect wallet', 'Переподключить кошелёк')}
+                            </button>
+                        </div>
+                    )}
                     <div className="hint">
                         {t(
                             'The oracle reads your username and immediately revokes the token it was given. Binding an account that is already bound elsewhere moves it to this wallet.',

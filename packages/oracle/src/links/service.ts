@@ -4,6 +4,7 @@ import { ErrorCode, OracleError } from '../errors';
 import { buildAuthorizationUrl, codeChallengeOf, createCodeVerifier, createState } from '../lichess/oauth';
 import type { LichessClient } from '../lichess/types';
 import type { AccountLink, LinkStore } from './store';
+import { verifyTonProof, type ProofRules, type TonProof } from './ton-proof';
 
 export type PendingLogin = {
     state: string;
@@ -19,6 +20,7 @@ export type LinkingConfig = {
     redirectUri: string;
     /** How long a started login stays redeemable. Long enough to log in, short enough to forget. */
     sessionTtlSeconds: number;
+    proof: ProofRules;
 };
 
 export type StartedLogin = {
@@ -27,22 +29,28 @@ export type StartedLogin = {
     expiresAt: number;
 };
 
+export type IssuedChallenge = {
+    /** What the wallet is asked to sign. Single use. */
+    payload: string;
+    expiresAt: number;
+};
+
 /**
- * Binds a TON wallet to a Lichess account through OAuth.
+ * Binds a TON wallet to a Lichess account, proving both halves.
  *
- * What this proves and what it does not is worth being precise about. Completing the flow
- * proves control of the *Lichess* account; it does not prove control of the TON address, which
- * is named by the client when the flow starts. The asymmetry is deliberate for the MVP: the
- * worst an attacker can do with someone else's address is bind their own Lichess account to
- * it, and the address's real owner undoes that by running the flow themselves. Nothing can be
- * spent, because a permit is only usable by a buy-in sent *from* that address. Proving the TON
- * side needs a wallet signature, which arrives with TON Connect in the web app.
+ * OAuth proves control of the *Lichess* account. `ton_proof` proves control of the *TON address*:
+ * the wallet signs a challenge issued here, and until it does, the address is only something the
+ * client typed. Both are needed, because either one alone binds a pair where one side is
+ * borrowed — and the borrowed side used to be the wallet, which let anyone park their own account
+ * on somebody else's address until the owner ran the flow themselves.
  *
- * In-flight logins live in memory. Losing them on restart costs the player one click; keeping
- * them on disk would mean storing code verifiers, which are the one secret in PKCE.
+ * Challenges and in-flight logins both live in memory. Losing them on restart costs the player
+ * one click; keeping them on disk would mean storing code verifiers, which are the one secret in
+ * PKCE, and nonces, whose entire value is that they are short-lived.
  */
 export class LinkingService {
     private pending = new Map<string, PendingLogin>();
+    private challenges = new Map<string, number>();
 
     constructor(
         private readonly deps: {
@@ -53,8 +61,30 @@ export class LinkingService {
         private readonly config: LinkingConfig,
     ) {}
 
-    start(params: { tonAddress: Address; usernameHint?: string }): StartedLogin {
+    /**
+     * A nonce for the wallet to sign, so that a captured proof cannot be replayed later.
+     *
+     * The wallet signs it at connect time, which is why this is a separate step: TON Connect
+     * takes the payload before the connection exists, not when the binding is asked for.
+     */
+    challenge(): IssuedChallenge {
         this.forgetExpired();
+
+        const payload = createState();
+        const expiresAt = this.deps.now() + this.config.proof.maxAgeSeconds;
+        this.challenges.set(payload, expiresAt);
+        return { payload, expiresAt };
+    }
+
+    start(params: { tonAddress: Address; proof: TonProof; usernameHint?: string }): StartedLogin {
+        this.forgetExpired();
+        this.consumeChallenge(params.proof.payload);
+        verifyTonProof({
+            proof: params.proof,
+            address: params.tonAddress,
+            rules: this.config.proof,
+            now: this.deps.now(),
+        });
 
         const state = createState();
         const codeVerifier = createCodeVerifier();
@@ -154,11 +184,39 @@ export class LinkingService {
         return this.pending.size;
     }
 
+    challengeCount(): number {
+        this.forgetExpired();
+        return this.challenges.size;
+    }
+
+    /**
+     * Spends the nonce before the signature is looked at, on purpose.
+     *
+     * Same reasoning as the OAuth state: a challenge that survives a failed attempt is a
+     * challenge somebody can keep guessing signatures against. Starting over costs one click, and
+     * the wallet has to sign again anyway.
+     */
+    private consumeChallenge(payload: string): void {
+        if (!this.challenges.delete(payload)) {
+            throw new OracleError(
+                ErrorCode.UNKNOWN_CHALLENGE,
+                400,
+                'This wallet signed a challenge this oracle does not know or has already spent; ' +
+                    'connect the wallet again',
+            );
+        }
+    }
+
     private forgetExpired(): void {
         const now = this.deps.now();
         for (const [state, session] of this.pending) {
             if (session.expiresAt <= now) {
                 this.pending.delete(state);
+            }
+        }
+        for (const [payload, expiresAt] of this.challenges) {
+            if (expiresAt <= now) {
+                this.challenges.delete(payload);
             }
         }
     }

@@ -4,12 +4,12 @@ import { settings } from '../config';
 import type { Language } from '../i18n';
 
 /**
- * The three calls the app makes to the oracle, and nothing else.
+ * The calls the app makes to the oracle, and nothing else.
  *
- * Deliberately three: linking an account, asking whether a wallet may enter a pool, and asking
- * for the signed permit that a buy-in carries. The score is read from the contract instead —
- * the oracle's scoring endpoints re-stream every participant's games to answer and are behind
- * an admin token for exactly that reason.
+ * A small set on purpose: binding an account — a challenge for the wallet to sign, then the
+ * login itself — asking whether a wallet may enter a pool, and asking for the signed permit that
+ * a buy-in carries. The score is read from the contract instead: the oracle's scoring endpoints
+ * re-stream every participant's games to answer and are behind an admin token for that reason.
  */
 
 export type OracleFailure = {
@@ -45,6 +45,9 @@ export function describeOracleError(error: unknown, language: Language = 'en'): 
         OAUTH_DENIED: 'Вход через Lichess был отменён.',
         OAUTH_FAILED: 'Не удалось завершить вход через Lichess.',
         WRONG_ORACLE: 'Этот пул настроен на другой оракул.',
+        TON_PROOF_INVALID: 'Подпись кошелька не подошла к этому адресу. Переподключите кошелёк и повторите привязку.',
+        TON_PROOF_EXPIRED: 'Подпись кошелька устарела. Переподключите кошелёк и повторите привязку.',
+        UNKNOWN_CHALLENGE: 'Оракул не знает этот запрос подписи или уже принял его. Переподключите кошелёк.',
     };
     return messages[error.code] ?? error.message;
 }
@@ -85,9 +88,29 @@ export type Health = {
     status: string;
     oraclePublicKey: string;
     oracleAddress: string;
+    /** Domains this oracle accepts a wallet signature for; the app's own host must be among them. */
+    tonProofDomains?: string[];
 };
 
 export const health = () => request<Health>('/health');
+
+export type LinkChallenge = {
+    /** Handed to the wallet to sign at connect time. Single use. */
+    payload: string;
+    expiresAt: number;
+};
+
+export const linkChallenge = () => request<LinkChallenge>('/links/challenge', { method: 'POST' });
+
+/** A `ton_proof` as TON Connect hands it back, with the two address fields it needs folded in. */
+export type WalletProof = {
+    timestamp: number;
+    domain: { lengthBytes: number; value: string };
+    signature: string;
+    payload: string;
+    stateInit: string;
+    publicKey?: string;
+};
 
 export type StartedLink = {
     /** Where to send the browser; the PKCE verifier stays with the oracle. */
@@ -96,10 +119,14 @@ export type StartedLink = {
     expiresAt: number;
 };
 
-export const startLink = (tonAddress: Address, usernameHint?: string) =>
+export const startLink = (tonAddress: Address, proof: WalletProof, usernameHint?: string) =>
     request<StartedLink>('/links/start', {
         method: 'POST',
-        body: JSON.stringify({ tonAddress: tonAddress.toString(), ...(usernameHint ? { usernameHint } : {}) }),
+        body: JSON.stringify({
+            tonAddress: tonAddress.toString(),
+            proof,
+            ...(usernameHint ? { usernameHint } : {}),
+        }),
     });
 
 export type AccountLink = {
