@@ -1,5 +1,5 @@
 import { ErrorCode } from '../src/errors';
-import { HttpLichessClient } from '../src/lichess/http-client';
+import { HttpLichessClient, USER_AGENT } from '../src/lichess/http-client';
 import { readNdjson } from '../src/lichess/ndjson';
 import { RateLimitedFetcher } from '../src/lichess/rate-limit';
 import type { LichessGame } from '../src/lichess/types';
@@ -17,18 +17,22 @@ const clock = { sleep: async () => undefined, now: () => 0 };
 
 function clientOver(fetch: (url: string, init?: RequestInit) => Promise<Response>) {
     const seen: string[] = [];
+    const sent: RequestInit[] = [];
     const fetcher = new RateLimitedFetcher(
         {
             fetch: (url, init) => {
                 seen.push(url);
+                sent.push(init ?? {});
                 return fetch(url, init);
             },
             ...clock,
         },
         { minIntervalMs: 0, maxRetries: 0, defaultCooldownMs: 0 },
     );
-    return { client: new HttpLichessClient('https://lichess.org', fetcher), seen };
+    return { client: new HttpLichessClient('https://lichess.org', fetcher), seen, sent };
 }
+
+const headersOf = (init: RequestInit): Record<string, string> => (init.headers ?? {}) as Record<string, string>;
 
 const collect = async (games: AsyncIterable<LichessGame>): Promise<LichessGame[]> => {
     const out: LichessGame[] = [];
@@ -130,6 +134,26 @@ describe('the game export request', () => {
         // Padded past `endsAt`: a game started inside the window may finish after it, and the
         // window that decides is the one applied to `createdAt` in the scoring rules.
         expect(Number(url.searchParams.get('until'))).toBeGreaterThan(1_801_000_000_000);
+    });
+
+    it('says who is asking, because Lichess answers an anonymous export with a 404', async () => {
+        const { client, sent } = clientOver(async () => new Response('', { status: 200 }));
+
+        await collect(client.streamGames({ username: 'alice', since: 0, until: 1 }));
+
+        // A refusal that names no account is what this looks like from the inside, so the
+        // check has to be on the request: by the time the answer arrives it reads as a player
+        // who deleted their account, and scoring goes on to publish a zero for them.
+        expect(headersOf(sent[0])['User-Agent']).toBe(USER_AGENT);
+    });
+
+    it('names itself on the calls a permit is issued from as well', async () => {
+        const { client, sent } = clientOver(async () => new Response('{}', { status: 200 }));
+
+        await client.getUser('alice');
+        await client.getRatingHistory('alice');
+
+        expect(sent.map((init) => headersOf(init)['User-Agent'])).toEqual([USER_AGENT, USER_AGENT]);
     });
 
     it('reports an account that no longer exists as not found, not as an outage', async () => {

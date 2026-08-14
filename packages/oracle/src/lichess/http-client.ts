@@ -22,6 +22,22 @@ import type {
 const WINDOW_MARGIN_SECONDS = 3600;
 
 /**
+ * Who the oracle says it is, on every request.
+ *
+ * Lichess turns the game export down for clients that do not name themselves — Node's own
+ * `fetch` announces itself as `undici` — and it turns it down with `404 Not found`, which
+ * reads as "no such account" and is indistinguishable from a player who deleted theirs. The
+ * profile and the rating history answer anybody, so an oracle without this header links
+ * accounts, issues permits, and then scores every pool at zero.
+ */
+export const USER_AGENT = 'chesscrow-oracle/0.1 (+https://github.com/escrowdelays/chess)';
+
+/** Named rather than spread inline so that a new request cannot quietly go out anonymous. */
+function identified(headers: Record<string, string>): Record<string, string> {
+    return { 'User-Agent': USER_AGENT, ...headers };
+}
+
+/**
  * The real Lichess client. Every request goes through one rate-limited queue, and nothing in
  * this file interprets the data: filtering, scoring and rating rules live in modules that can
  * be tested against a stored response instead of the network.
@@ -34,7 +50,7 @@ export class HttpLichessClient implements LichessClient {
 
     async getAccount(accessToken: string): Promise<LichessUser> {
         const response = await this.fetcher.fetch(`${this.baseUrl}/api/account`, {
-            headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+            headers: identified({ Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }),
         });
 
         if (response.status === 401) {
@@ -45,7 +61,7 @@ export class HttpLichessClient implements LichessClient {
 
     async getUser(username: string): Promise<LichessUser> {
         const response = await this.fetcher.fetch(`${this.baseUrl}/api/user/${encodeURIComponent(username)}`, {
-            headers: { Accept: 'application/json' },
+            headers: identified({ Accept: 'application/json' }),
         });
 
         if (response.status === 404) {
@@ -57,7 +73,7 @@ export class HttpLichessClient implements LichessClient {
     async getRatingHistory(username: string): Promise<LichessRatingHistory> {
         const response = await this.fetcher.fetch(
             `${this.baseUrl}/api/user/${encodeURIComponent(username)}/rating-history`,
-            { headers: { Accept: 'application/json' } },
+            { headers: identified({ Accept: 'application/json' }) },
         );
 
         if (response.status === 404) {
@@ -93,7 +109,7 @@ export class HttpLichessClient implements LichessClient {
         const what = `/api/games/user/${query.username}`;
         const response = await this.fetcher.fetch(
             `${this.baseUrl}/api/games/user/${encodeURIComponent(query.username)}?${params.toString()}`,
-            { headers: { Accept: 'application/x-ndjson' } },
+            { headers: identified({ Accept: 'application/x-ndjson' }) },
         );
 
         if (response.status === 404) {
@@ -131,7 +147,10 @@ export class HttpLichessClient implements LichessClient {
             `${this.baseUrl}/api/token`,
             {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+                headers: identified({
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    Accept: 'application/json',
+                }),
                 body: body.toString(),
             },
             { retry: false },
@@ -151,7 +170,7 @@ export class HttpLichessClient implements LichessClient {
         try {
             await this.fetcher.fetch(`${this.baseUrl}/api/token`, {
                 method: 'DELETE',
-                headers: { Authorization: `Bearer ${accessToken}` },
+                headers: identified({ Authorization: `Bearer ${accessToken}` }),
             });
         } catch {
             // ignored on purpose

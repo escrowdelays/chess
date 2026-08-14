@@ -184,8 +184,15 @@ export async function joinPool(
     );
 }
 
-/** The transfer itself: buy-in to the pool, permit in the forward payload, excess back home. */
-async function payIn(runner: Runner, pool: OpenPool, actor: Actor, forwardPayload: Cell): Promise<void> {
+/**
+ * The transfer itself: buy-in to the pool, permit in the forward payload, excess back home.
+ *
+ * Exported because a run against the real Lichess cannot go through `joinPool`: the binding
+ * there is made by a person in a browser, not by the runner. Such a run still has to pay in
+ * exactly the way everybody else does, and a second transcription of this transfer would be a
+ * second thing to keep in step with the gas budget.
+ */
+export async function payIn(runner: Runner, pool: OpenPool, actor: Actor, forwardPayload: Cell): Promise<void> {
     const wallet = runner.chain.open(
         TestUsdtWallet.createFromAddress(await runner.chain.jettonWalletOf(actor.address)),
     );
