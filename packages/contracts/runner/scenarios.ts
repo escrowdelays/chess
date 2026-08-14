@@ -12,6 +12,7 @@ import {
     joinPool,
     owedTo,
     payInWithBadPermit,
+    pokeTowardsPayout,
     poolJettons,
     sendClaim,
     shareOf,
@@ -35,6 +36,12 @@ export type Scenario = {
     what: string;
     /** Roughly how long it takes, so the log can say so before it starts. */
     minutes: number;
+    /**
+     * Set by a scenario that asks the oracle for nothing, so that a stopped oracle does not stop
+     * it. Only the rescue needs this, and it needs it badly: the runs it exists to clean up after
+     * are exactly the ones where the oracle is what broke.
+     */
+    withoutOracle?: boolean;
     run: (runner: Runner, args: string[]) => Promise<void>;
 };
 
@@ -292,6 +299,7 @@ export const scenarios: Scenario[] = [
         name: 'claim',
         what: 'takes whatever a named pool still owes these wallets — for a run that died halfway',
         minutes: 4,
+        withoutOracle: true,
         run: async (runner, args) => {
             if (!args[0]) {
                 throw new Error('Which pool? Pass its address: npm run play -- claim EQ...');
@@ -299,12 +307,17 @@ export const scenarios: Scenario[] = [
             const pool = Address.parse(args[0]);
             const config = await runner.chain.poolConfig(pool);
             const opening = await runner.chain.poolState(pool);
-            log.detail(
-                `the pool is ${nameOfState(opening.state)} and holds ${tokens(opening.pot)} tUSDT` +
-                    (opening.state === PoolState.FINALIZED || opening.state === PoolState.CANCELLED
-                        ? ''
-                        : ' — nothing pays out until it is FINALIZED or CANCELLED'),
-            );
+            log.detail(`the pool is ${nameOfState(opening.state)} and holds ${tokens(opening.pot)} tUSDT`);
+
+            // Nothing pays out until the pool is FINALIZED or CANCELLED, and it cannot get there
+            // by itself. Waiting for the oracle to notice is not a plan: it watches the pools it
+            // signed a permit for, and a run that died before the first permit left a pool
+            // nothing is watching at all.
+            const settled = await pokeTowardsPayout(runner, pool, runner.actors[0]);
+            if (settled.state !== PoolState.FINALIZED && settled.state !== PoolState.CANCELLED) {
+                log.detail(`${nameOfState(settled.state)} pays nobody — run this again once the pool has moved on`);
+                return;
+            }
 
             // The creator last, always: their claim is also the sweep of what floor division
             // left behind, and the contract only hands that over once nobody else is owed a

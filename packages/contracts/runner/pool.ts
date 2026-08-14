@@ -8,6 +8,7 @@ import { PerfType, PoolState } from '../wrappers/pool-opcodes';
 import { TestUsdtMaster } from '../wrappers/TestUsdtMaster';
 import { TestUsdtWallet } from '../wrappers/TestUsdtWallet';
 import type { Actor } from './actor';
+import { nameOfState } from './chain';
 import type { Runner } from './context';
 import { at, check, log, sleep, tokens } from './log';
 import { readAgain } from './retry';
@@ -247,6 +248,94 @@ export async function payInWithBadPermit(runner: Runner, pool: OpenPool, actor: 
 export async function poke(runner: Runner, pool: Address, actor: Actor): Promise<void> {
     const contract = runner.chain.open(ChallengePool.createFromAddress(pool));
     await actor.send('poke the pool', (via) => contract.sendPoke(via, { value: GasBudget.POKE }));
+}
+
+/**
+ * Which transition a poke would perform right now, and when it becomes possible.
+ *
+ * A transcription of the `PokeState` branch of ChallengePool.tolk: the contract cannot notice a
+ * deadline, so every one of these is a message somebody has to send, and each refuses with
+ * `ERR_TOO_EARLY` before its moment. `null` means no clock is running — the pool has arrived
+ * somewhere final, or it is waiting for the oracle rather than for time.
+ */
+export function transitionDue(
+    state: PoolStateReply,
+    config: { startsAt: number; endsAt: number; oracleDeadline: number; minParticipants: number },
+): { becomes: number; dueAt: number } | null {
+    switch (state.state) {
+        case PoolState.REGISTRATION:
+            return {
+                becomes: state.participantCount >= config.minParticipants ? PoolState.RUNNING : PoolState.CANCELLED,
+                dueAt: config.startsAt,
+            };
+        case PoolState.RUNNING:
+            return { becomes: PoolState.AWAITING_RESULTS, dueAt: config.endsAt };
+        case PoolState.AWAITING_RESULTS:
+            // Only after the oracle has run out of time. Before that the pool is waiting for a
+            // report, not for a clock, and cancelling it would throw away a score that is coming.
+            return { becomes: PoolState.CANCELLED, dueAt: config.endsAt + config.oracleDeadline };
+        case PoolState.QUARANTINE:
+            return { becomes: PoolState.FINALIZED, dueAt: state.quarantineUntil };
+        default:
+            return null;
+    }
+}
+
+/**
+ * Walks a stranded pool as far towards paying as the clock currently allows.
+ *
+ * The oracle normally does this, and does it for pools it has issued a permit for — which is
+ * every pool anybody got into. A run that died earlier than that leaves a pool nothing is
+ * watching, and then the money waits for a message nobody has a reason to send. So the rescue
+ * sends it: one step per poke, each step confirmed by reading the state back, because a wallet
+ * accepting an external message is not the pool having acted on the internal one.
+ *
+ * It never waits for a deadline that has not arrived. A pool that needs another forty minutes
+ * before anything can happen is reported as such and left alone; the command is cheap to run
+ * again later, and a rescue that hangs for an hour is worse than one that explains itself.
+ */
+export async function pokeTowardsPayout(runner: Runner, pool: Address, poker: Actor): Promise<PoolStateReply> {
+    let state = await runner.chain.poolState(pool);
+
+    while (state.state !== PoolState.FINALIZED && state.state !== PoolState.CANCELLED) {
+        const due = transitionDue(state, await runner.chain.poolConfig(pool));
+        const now = Math.floor(Date.now() / 1000);
+
+        if (!due) {
+            // Only UNINITIALIZED gets here, and a poke is refused in it: the pool exists as an
+            // address but never finished being created, so it holds nothing and owes nobody.
+            log.detail(`${nameOfState(state.state)}: no clock is running, so a poke would be refused`);
+            return state;
+        }
+        if (due.dueAt > now) {
+            log.detail(
+                `${nameOfState(state.state)}: nothing to poke for another ${due.dueAt - now}s, until ` +
+                    `${at(due.dueAt)} makes it ${nameOfState(due.becomes)}` +
+                    (state.state === PoolState.AWAITING_RESULTS ? ' — and the oracle may report before that' : ''),
+            );
+            return state;
+        }
+
+        const from = state.state;
+        log.step(
+            `nobody moved this pool past ${at(due.dueAt)}, so the runner does: ` +
+                `${nameOfState(from)} → ${nameOfState(due.becomes)}`,
+        );
+        await poke(runner, pool, poker);
+
+        // Waits for the state to change rather than for the predicted one to appear. A pool this
+        // late can owe several transitions at once, and if the oracle is watching after all, it
+        // may take the next one before this poll gets around to looking — insisting on the
+        // predicted state would then time out over a pool that is moving perfectly well. What the
+        // prediction is for is deciding whether to poke; the loop re-reads and decides again.
+        state = await runner.chain.awaitPool(
+            pool,
+            `${nameOfState(from)} to become ${nameOfState(due.becomes)}`,
+            (seen) => seen.state !== from,
+            3 * 60_000,
+        );
+    }
+    return state;
 }
 
 /** Creator only, and only while nobody has paid in. */

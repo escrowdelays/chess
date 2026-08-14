@@ -36,7 +36,7 @@ async function main(): Promise<void> {
     log.detail(`about ${scenario.minutes} minutes, most of it waiting for a schedule`);
 
     const runner = await buildRunner();
-    await preflight(runner);
+    await preflight(runner, !scenario.withoutOracle);
     await scenario.run(runner, process.argv.slice(3));
 
     log.ok(`${scenario.name} did everything it said it would`);

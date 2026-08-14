@@ -46,22 +46,30 @@ export async function buildRunner(): Promise<Runner> {
  * factory's snapshot is the worst of them, because the pool only finds out when it refuses the
  * score and cancels itself an hour later.
  */
-export async function preflight(runner: Runner): Promise<void> {
+export async function preflight(runner: Runner, checkServices = true): Promise<void> {
     log.step('checking that the parts agree with each other before spending anything');
 
-    await assertOracleUsesStand(runner.oracle, runner.stand, runner.config.standUrl, runner.actors[0].address);
+    // A rescue is refused by its own preflight otherwise, and refused precisely when it is
+    // needed: a pool is left stranded by a run that died, and the likeliest thing to have died
+    // is the oracle. Claiming asks it for nothing — the permit is spent, the score is on the
+    // chain — so the checks that need it are skipped rather than the command being unusable.
+    if (checkServices) {
+        await assertOracleUsesStand(runner.oracle, runner.stand, runner.config.standUrl, runner.actors[0].address);
 
-    const [factory, health] = await Promise.all([runner.chain.factory(), runner.oracle.health()]);
-    check(
-        'the factory was deployed with the key this oracle signs permits with',
-        factory.oraclePublicKey === BigInt(`0x${health.oraclePublicKey}`),
-        `${health.oraclePublicKey.slice(0, 8)}…${health.oraclePublicKey.slice(-4)}`,
-    );
-    check(
-        'and with the address this oracle reports results from',
-        factory.oracleAddress.equals(Address.parse(health.oracleAddress)),
-        factory.oracleAddress.toString(),
-    );
+        const [factory, health] = await Promise.all([runner.chain.factory(), runner.oracle.health()]);
+        check(
+            'the factory was deployed with the key this oracle signs permits with',
+            factory.oraclePublicKey === BigInt(`0x${health.oraclePublicKey}`),
+            `${health.oraclePublicKey.slice(0, 8)}…${health.oraclePublicKey.slice(-4)}`,
+        );
+        check(
+            'and with the address this oracle reports results from',
+            factory.oracleAddress.equals(Address.parse(health.oracleAddress)),
+            factory.oracleAddress.toString(),
+        );
+    } else {
+        log.detail('this one asks the oracle and the stand for nothing, so neither has to be up');
+    }
 
     for (const actor of runner.actors) {
         log.detail(`${actor.name} ${actor.address.toString()} — ${Number(await actor.ton()) / 1e9} TON`);

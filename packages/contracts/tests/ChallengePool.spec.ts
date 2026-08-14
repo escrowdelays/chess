@@ -18,6 +18,7 @@ import {
     JoinPermit,
     PoolTerms,
 } from '../wrappers/pool-config';
+import { transitionDue } from '../runner/pool';
 
 const UNIT = 1_000_000n; // 1 tUSDT, 6 decimals
 const BUY_IN = 100n * UNIT;
@@ -768,6 +769,81 @@ describe('ChallengePool', () => {
             blockchain.now = ENDS_AT + ORACLE_DEADLINE;
             await pool.sendPoke(alice.getSender(), { value: toNano('0.05') });
             expect((await pool.getPoolState()).state).toBe(PoolState.CANCELLED);
+        });
+
+        // The runner's rescue command has to decide, off-chain and before spending anything,
+        // whether a poke would move a stranded pool or be refused as too early. That decision is
+        // a copy of the branch above, and a copy is only worth having if it is held against the
+        // original: these walk the contract through every state it can be poked in and check that
+        // the copy named the same deadline and the same destination each time.
+        it('agrees with the runner about what a poke would do to a pool nobody joined', async () => {
+            expect(transitionDue(await pool.getPoolState(), defaultTerms())).toEqual({
+                becomes: PoolState.CANCELLED,
+                dueAt: STARTS_AT,
+            });
+
+            blockchain.now = STARTS_AT;
+            await poke();
+            const cancelled = await pool.getPoolState();
+            expect(cancelled.state).toBe(PoolState.CANCELLED);
+            expect(transitionDue(cancelled, defaultTerms())).toBeNull();
+        });
+
+        it('agrees with the runner along the whole ladder of a pool that filled up', async () => {
+            await join(alice);
+            await join(bob);
+            expect(transitionDue(await pool.getPoolState(), defaultTerms())).toEqual({
+                becomes: PoolState.RUNNING,
+                dueAt: STARTS_AT,
+            });
+
+            blockchain.now = STARTS_AT;
+            await poke();
+            expect(transitionDue(await pool.getPoolState(), defaultTerms())).toEqual({
+                becomes: PoolState.AWAITING_RESULTS,
+                dueAt: ENDS_AT,
+            });
+
+            blockchain.now = ENDS_AT;
+            await poke();
+            expect(transitionDue(await pool.getPoolState(), defaultTerms())).toEqual({
+                becomes: PoolState.CANCELLED,
+                dueAt: ENDS_AT + ORACLE_DEADLINE,
+            });
+
+            blockchain.now = ENDS_AT + ORACLE_DEADLINE;
+            await poke();
+            const cancelled = await pool.getPoolState();
+            expect(cancelled.state).toBe(PoolState.CANCELLED);
+            expect(transitionDue(cancelled, defaultTerms())).toBeNull();
+        });
+
+        it('agrees with the runner about a quarantine, whose deadline lives in the pool', async () => {
+            const terms = defaultTerms({ quarantinePeriod: 3600 });
+            const guarded = (await createPool({ seqno: 40, terms })).pool;
+            await seatAndRun([alice, bob], { target: guarded });
+            await submitScores(
+                [
+                    [alice, 6],
+                    [bob, 4],
+                ],
+                { target: guarded },
+            );
+
+            const held = await guarded.getPoolState();
+            expect(held.state).toBe(PoolState.QUARANTINE);
+            // Named against the arithmetic and not against `held.quarantineUntil`, which is the
+            // very field the runner reads: comparing it to itself would pass on any answer.
+            expect(transitionDue(held, terms)).toEqual({
+                becomes: PoolState.FINALIZED,
+                dueAt: ENDS_AT + 3600,
+            });
+
+            blockchain.now = ENDS_AT + 3600;
+            await poke(guarded);
+            const finalized = await guarded.getPoolState();
+            expect(finalized.state).toBe(PoolState.FINALIZED);
+            expect(transitionDue(finalized, terms)).toBeNull();
         });
 
         it('sends back a buy-in that arrives once the pool is no longer registering', async () => {
