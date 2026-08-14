@@ -30,6 +30,9 @@ async function main(): Promise<void> {
             oracleAddress,
             tonProofDomains: config.proof.allowedDomains,
             watchIntervalMs: config.watcher.intervalMs,
+            // A pool that sits finished-but-locked for an hour looks like a stuck oracle, so
+            // the number that makes it do that is said out loud where it was chosen.
+            finalizeGraceSeconds: config.watcher.finalizeGraceSeconds,
         });
     });
 }

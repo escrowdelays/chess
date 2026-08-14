@@ -73,6 +73,13 @@ const schema = z.object({
     WATCH_INTERVAL_MS: z.coerce.number().int().min(0).default(60_000),
     /** Comma-separated pools to watch beyond the ones this oracle issued permits for. */
     WATCH_POOLS: z.string().default(''),
+    /**
+     * How long a finished quarantine is left to the first participant who wants paying before
+     * the oracle pokes the pool itself. The default sends it straight away: a delay is a
+     * delay in people getting their money, and what it buys — gas the oracle does not spend —
+     * is worth nothing while testnet TON is free.
+     */
+    FINALIZE_GRACE_SECONDS: z.coerce.number().int().min(0).default(0),
     /** Guards the endpoints that spend the oracle's TON. Unset disables them entirely. */
     ADMIN_TOKEN: z.string().min(16).optional(),
 
@@ -113,7 +120,7 @@ export type OracleConfig = {
         confirmAttempts: number;
         confirmIntervalMs: number;
     };
-    watcher: { intervalMs: number; pools: Address[] };
+    watcher: { intervalMs: number; pools: Address[]; finalizeGraceSeconds: number };
     adminToken?: string;
 };
 
@@ -172,7 +179,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OracleConfig {
             confirmAttempts: raw.CHAIN_CONFIRM_ATTEMPTS,
             confirmIntervalMs: raw.CHAIN_CONFIRM_INTERVAL_MS,
         },
-        watcher: { intervalMs: raw.WATCH_INTERVAL_MS, pools: parsePools(raw.WATCH_POOLS) },
+        watcher: {
+            intervalMs: raw.WATCH_INTERVAL_MS,
+            pools: parsePools(raw.WATCH_POOLS),
+            finalizeGraceSeconds: raw.FINALIZE_GRACE_SECONDS,
+        },
         adminToken: raw.ADMIN_TOKEN,
     };
 }

@@ -76,3 +76,18 @@ describe('the domains a wallet may sign in from', () => {
         expect(loadConfig(base).proof.allowedDomains).toEqual([]);
     });
 });
+
+describe('how long a finished quarantine is left to the first claimer', () => {
+    /**
+     * The wait costs participants their money now and saves gas that is free in testnet, so an
+     * unconfigured oracle pokes the pool the moment the quarantine is over. Turning it on is a
+     * mainnet decision, taken where the price of TON is a real number.
+     */
+    it('waits for nobody unless somebody asked it to', () => {
+        expect(loadConfig(base).watcher.finalizeGraceSeconds).toBe(0);
+    });
+
+    it('takes the wait in seconds, the units the pool states its own deadlines in', () => {
+        expect(loadConfig({ ...base, FINALIZE_GRACE_SECONDS: '3600' }).watcher.finalizeGraceSeconds).toBe(3_600);
+    });
+});

@@ -150,6 +150,8 @@ export class StubPoolWriter implements PoolWriter {
     readonly pokes: string[] = [];
     /** Lets a test move the pool on the way a real `PokeState` would. */
     onPoke?: (pool: Address) => void;
+    /** Lets a test refuse a send, which is the one thing a wallet does that nothing retries. */
+    onDisqualify?: (pool: Address, player: Address) => void;
 
     /** Matches the oracle address `buildPoolConfigCell` writes, so pools accept these sends. */
     constructor(readonly address: Address = addressOf(9)) {}
@@ -159,6 +161,7 @@ export class StubPoolWriter implements PoolWriter {
     }
 
     async disqualify(pool: Address, player: Address): Promise<void> {
+        this.onDisqualify?.(pool, player);
         this.disqualifications.push({ pool: pool.toRawString(), player: player.toRawString() });
     }
 

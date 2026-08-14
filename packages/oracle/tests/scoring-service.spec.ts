@@ -6,7 +6,7 @@ import { MemoryLinkStore } from '../src/links/store';
 import { silentLogger } from '../src/logger';
 import { MemorySeatLedger, type SeatRecord } from '../src/permits/ledger';
 import { ScoringService } from '../src/scoring/service';
-import { PoolWatcher } from '../src/scoring/watcher';
+import { PoolWatcher, type WatcherConfig } from '../src/scoring/watcher';
 import { poolGame } from './helpers/games';
 import { blitzUser, StubLichessClient } from './helpers/lichess';
 import {
@@ -125,6 +125,14 @@ function setup(options: SetupOptions = {}) {
 
     return { scoring, reader, writer, lichess, links, ledger, pool, slept };
 }
+
+/** The watcher's own settings. The grace is zero unless the test is about the grace. */
+const watching = (overrides: Partial<WatcherConfig> = {}): WatcherConfig => ({
+    intervalMs: 1_000,
+    extraPools: [],
+    finalizeGraceSeconds: 0,
+    ...overrides,
+});
 
 /** A second pool in a state of its own, for the tests about which pools get visited at all. */
 const otherPool = (address: Address, state: number) =>
@@ -455,7 +463,7 @@ describe('the watcher', () => {
 
         const watcher = new PoolWatcher(
             { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
-            { intervalMs: 1_000, extraPools: [] },
+            watching(),
         );
 
         await watcher.pass();
@@ -476,7 +484,7 @@ describe('the watcher', () => {
 
         const watcher = new PoolWatcher(
             { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
-            { intervalMs: 1_000, extraPools: [] },
+            watching(),
         );
 
         await watcher.pass();
@@ -503,7 +511,7 @@ describe('the watcher', () => {
 
         const watcher = new PoolWatcher(
             { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
-            { intervalMs: 1_000, extraPools: [] },
+            watching(),
         );
 
         await watcher.pass();
@@ -532,7 +540,7 @@ describe('the watcher', () => {
 
         const watcher = new PoolWatcher(
             { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
-            { intervalMs: 1_000, extraPools: [] },
+            watching(),
         );
 
         await watcher.pass();
@@ -563,13 +571,139 @@ describe('the watcher', () => {
 
         const watcher = new PoolWatcher(
             { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
-            { intervalMs: 1_000, extraPools: [] },
+            watching(),
         );
 
         await watcher.pass();
 
         expect(writer.disqualifications).toEqual([{ pool: POOL.toRawString(), player: ALICE.toRawString() }]);
         expect(disqualifiedByThen).toBe(1);
+    });
+
+    it('leaves the last poke to whoever wants paying, for as long as the grace lasts', async () => {
+        // The one message the oracle can hand over: getting paid needs FINALIZED, so the first
+        // person who wants their share sends it and the share is what pays them for it. The
+        // verdict still lands at the end of the quarantine, because that is the earliest moment
+        // somebody else can finalize the pool.
+        const { scoring, reader, writer, lichess, ledger } = setup({
+            state: PoolState.QUARANTINE,
+            quarantineUntil: NOW - 1,
+        });
+        lichess.addUser(blitzUser({ id: 'alice' }));
+        lichess.addUser(blitzUser({ id: 'bob' }));
+        await ledger.record({
+            poolAddress: POOL.toRawString(),
+            tonAddress: ALICE.toRawString(),
+            lichessId: 'alice',
+            username: 'alice',
+            issuedAt: STARTS_AT,
+        });
+
+        const watcher = new PoolWatcher(
+            { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
+            watching({ finalizeGraceSeconds: 300 }),
+        );
+
+        await watcher.pass();
+
+        expect(lichess.calls).toEqual(['getUser:alice', 'getUser:bob']);
+        expect(writer.pokes).toHaveLength(0);
+    });
+
+    it('sends the poke itself once the grace is up and nobody else has', async () => {
+        // The waiting is an economy, not a policy: a pool that nobody claims from still has to
+        // reach the state where claiming is possible, or the money waits for a page to be opened.
+        const { scoring, reader, writer, lichess, ledger } = setup({
+            state: PoolState.QUARANTINE,
+            quarantineUntil: NOW - 301,
+        });
+        lichess.addUser(blitzUser({ id: 'alice' }));
+        lichess.addUser(blitzUser({ id: 'bob' }));
+        await ledger.record({
+            poolAddress: POOL.toRawString(),
+            tonAddress: ALICE.toRawString(),
+            lichessId: 'alice',
+            username: 'alice',
+            issuedAt: STARTS_AT,
+        });
+
+        const watcher = new PoolWatcher(
+            { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
+            watching({ finalizeGraceSeconds: 300 }),
+        );
+
+        await watcher.pass();
+
+        expect(writer.pokes).toEqual([POOL.toRawString()]);
+    });
+
+    it('looks at Lichess once when the quarantine ends, however long it waits after that', async () => {
+        // The verdict and the poke used to travel on the same pass, so the check was naturally
+        // once. Now they are apart, and a check per pass would be one request per participant
+        // per minute for the whole grace — the traffic that gets an IP banned.
+        const { scoring, reader, writer, lichess, ledger } = setup({
+            state: PoolState.QUARANTINE,
+            quarantineUntil: NOW - 1,
+        });
+        lichess.addUser(blitzUser({ id: 'alice' }));
+        lichess.addUser(blitzUser({ id: 'bob' }));
+        await ledger.record({
+            poolAddress: POOL.toRawString(),
+            tonAddress: ALICE.toRawString(),
+            lichessId: 'alice',
+            username: 'alice',
+            issuedAt: STARTS_AT,
+        });
+
+        const watcher = new PoolWatcher(
+            { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
+            watching({ finalizeGraceSeconds: 300 }),
+        );
+
+        await watcher.pass();
+        await watcher.pass();
+        await watcher.pass();
+
+        expect(lichess.calls).toEqual(['getUser:alice', 'getUser:bob']);
+        expect(writer.pokes).toHaveLength(0);
+    });
+
+    it('holds the poke back when the last look at Lichess could not be acted on', async () => {
+        // A disqualification that was not sent is a cheater still in the divisor, and the poke
+        // that follows pays everybody out around them. Better a pool that stays locked for
+        // another pass than one that pays on a verdict nobody managed to record.
+        const { scoring, reader, writer, lichess, ledger } = setup({
+            state: PoolState.QUARANTINE,
+            quarantineUntil: NOW - 1,
+        });
+        lichess.addUser(blitzUser({ id: 'alice', tosViolation: true }));
+        lichess.addUser(blitzUser({ id: 'bob' }));
+        await ledger.record({
+            poolAddress: POOL.toRawString(),
+            tonAddress: ALICE.toRawString(),
+            lichessId: 'alice',
+            username: 'alice',
+            issuedAt: STARTS_AT,
+        });
+        let sends = 0;
+        writer.onDisqualify = () => {
+            sends += 1;
+            if (sends === 1) {
+                throw OracleError.upstream(ErrorCode.CHAIN_UNAVAILABLE, 'Could not send from the oracle wallet');
+            }
+        };
+
+        const watcher = new PoolWatcher(
+            { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
+            watching(),
+        );
+
+        await watcher.pass();
+        expect(writer.pokes).toHaveLength(0);
+
+        await watcher.pass();
+        expect(writer.disqualifications).toEqual([{ pool: POOL.toRawString(), player: ALICE.toRawString() }]);
+        expect(writer.pokes).toEqual([POOL.toRawString()]);
     });
 
     it('carries on after a pool it cannot reach', async () => {
@@ -588,7 +722,7 @@ describe('the watcher', () => {
 
         const watcher = new PoolWatcher(
             { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
-            { intervalMs: 1_000, extraPools: [] },
+            watching(),
         );
 
         await watcher.pass();
@@ -621,7 +755,7 @@ describe('the watcher', () => {
                 now: () => NOW,
                 logger: { ...silentLogger, info: (message, fields) => void notes.push({ message, fields }) },
             },
-            { intervalMs: 1_000, extraPools: [] },
+            watching(),
         );
 
         await watcher.pass();
@@ -660,7 +794,7 @@ describe('the watcher', () => {
                 now: () => NOW,
                 logger: silentLogger,
             },
-            { intervalMs: 1_000, extraPools: [] },
+            watching(),
         );
 
         await watcher.pass();
@@ -678,7 +812,7 @@ describe('the watcher', () => {
 
         const watcher = new PoolWatcher(
             { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
-            { intervalMs: 1_000, extraPools: [cancelled.address] },
+            watching({ extraPools: [cancelled.address] }),
         );
 
         await watcher.pass();
@@ -714,7 +848,7 @@ describe('the watcher', () => {
                 now: () => NOW,
                 logger: { ...silentLogger, warn: (message, fields) => void warnings.push({ message, fields }) },
             },
-            { intervalMs: 1_000, extraPools: [] },
+            watching(),
         );
 
         await watcher.pass();

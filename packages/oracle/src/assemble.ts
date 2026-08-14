@@ -82,7 +82,11 @@ export async function assembleApp(
 
     const watcher = new PoolWatcher(
         { reader, scoring, ledger, now: nowSeconds, logger },
-        { intervalMs: config.watcher.intervalMs || 60_000, extraPools: config.watcher.pools },
+        {
+            intervalMs: config.watcher.intervalMs || 60_000,
+            extraPools: config.watcher.pools,
+            finalizeGraceSeconds: config.watcher.finalizeGraceSeconds,
+        },
     );
     if (config.watcher.intervalMs > 0) {
         watcher.start();

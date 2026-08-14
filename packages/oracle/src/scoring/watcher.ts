@@ -11,6 +11,11 @@ export type WatcherConfig = {
     intervalMs: number;
     /** Pools to watch on top of the ones this oracle has signed permits for. */
     extraPools: Address[];
+    /**
+     * How long after `quarantineUntil` to leave the last poke to somebody who wants their
+     * money, before sending it anyway. Zero sends it as soon as the quarantine is over.
+     */
+    finalizeGraceSeconds: number;
 };
 
 /**
@@ -48,6 +53,21 @@ export class PoolWatcher {
      * cheap failure is the one that heals itself.
      */
     private readonly settled = new Set<string>();
+
+    /**
+     * Pools whose accounts have had their last look at Lichess.
+     *
+     * The verdict and the poke used to travel together, and now they are minutes or hours
+     * apart, so the pass that pokes is no longer the pass that checked. Without this the
+     * re-check would repeat every pass for the whole grace — one request per participant per
+     * minute, which is what the site bans by IP for — and moving it to the pass that pokes
+     * instead would be worse: anybody may finalize the pool the moment the quarantine ends,
+     * and a verdict that arrives after that is a verdict about money already gone.
+     *
+     * In memory for the same reason as `settled`: a restart costs one more look per seat,
+     * once, while a flag written to disk for the wrong pool would need a human to undo it.
+     */
+    private readonly swept = new Set<string>();
 
     constructor(
         private readonly deps: {
@@ -135,11 +155,32 @@ export class PoolWatcher {
                 if (now < pool.quarantineUntil) {
                     return;
                 }
-                await this.deps.scoring.sweepQuarantine(address);
-                // And then the same poke a pool needs at `startsAt`, for the same reason: the
-                // quarantine has expired, the contract cannot notice that by itself, and the
-                // sender is paid nothing for telling it. Without this the score is public, the
-                // money is unlocked, and it waits for whoever happens to open the page.
+                const key = address.toRawString();
+                const checkedJustNow = !this.swept.has(key);
+                if (checkedJustNow) {
+                    await this.deps.scoring.sweepQuarantine(address);
+                    this.swept.add(key);
+                }
+
+                // The one poke this oracle can hand to somebody else. A pool cannot notice its
+                // own quarantine expiring, and the sender is paid nothing for telling it — but
+                // here, and only here, the incentive already lands on a participant: getting
+                // paid requires FINALIZED, so whoever wants their share pokes it themselves and
+                // the share is the reward. So the oracle waits first and sends it only if
+                // nobody did, which is what keeps the promise that the money does not depend on
+                // a winner being online.
+                const pokeAt = pool.quarantineUntil + this.config.finalizeGraceSeconds;
+                if (now < pokeAt) {
+                    // Once per pool, not once per pass: an oracle that says nothing for an hour
+                    // is indistinguishable from one that has stopped working.
+                    if (checkedJustNow) {
+                        this.deps.logger.info('leaving the last poke to whoever claims first', {
+                            pool: address.toString(),
+                            until: pokeAt,
+                        });
+                    }
+                    return;
+                }
                 await this.deps.scoring.wake(address);
                 return;
             }
