@@ -75,8 +75,8 @@ export function buildAccount(spec: AccountSpec, now: number): MockAccount {
 /**
  * One point per week, oldest first, with the peak held until the last fortnight.
  *
- * The oracle carries the last known rating forward across weeks without points, so a sparse
- * history and a dense one anchor to the same number — but only a dense one shows in
+ * The oracle carries the median of the last week with points forward across weeks without any,
+ * so a sparse history and a flat dense one anchor to the same number — but only a dense one shows in
  * `/pools/:pool/results` as weeks with samples, which is what makes a rejected entry
  * explainable to the player it rejected.
  */

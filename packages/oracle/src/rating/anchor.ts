@@ -70,10 +70,15 @@ function medianOf(values: number[]): number {
 }
 
 /**
- * Rating history only contains days on which the rating moved, so a week without points is
- * not a week without a rating: it is a week the player held the last known value. Those weeks
- * are filled by carrying that value forward, which is exactly the case sandbagging produces —
- * tank early, then sit still until the pool opens.
+ * Rating history only contains days on which the rating moved, so a week without points is not
+ * a week without a rating: it is a week the player held what they already had. Those weeks are
+ * filled from the last week that did have points, which is exactly the case sandbagging
+ * produces — tank early, then sit still until the pool opens.
+ *
+ * What gets carried is that week's **median**, not its last point. The raw point would hand the
+ * anchor a number the median exists to absorb: a spike that happens to be the last game before a
+ * break walks straight into a maximum over the weeks, and 1195 followed by 1357 in one week
+ * would anchor at 1357 instead of at 1276.
  */
 export function computeReferenceRating(
     points: RatingPoint[],
@@ -88,17 +93,22 @@ export function computeReferenceRating(
     const weekCount = Math.ceil(options.windowDays / options.weekDays);
     const weeks: WeeklyMedian[] = [];
 
+    // Empty weeks at the start of the window have no week inside the window to carry from, so
+    // the same grid is continued backwards past its edge: `points` is the whole history, not the
+    // window, and a spike in the last week before the window is the very same problem.
+    let carried = medianOfLastWeekBefore(points, now - weekCount * weekSeconds, now, weekSeconds);
+
     for (let index = weekCount - 1; index >= 0; index--) {
         const to = now - index * weekSeconds;
         const from = to - weekSeconds;
 
         const inWeek = points.filter((point) => point.at >= from && point.at < to).map((point) => point.rating);
         if (inWeek.length > 0) {
-            weeks.push({ from, to, median: medianOf(inWeek), samples: inWeek.length });
+            carried = medianOf(inWeek);
+            weeks.push({ from, to, median: carried, samples: inWeek.length });
             continue;
         }
 
-        const carried = lastRatingBefore(points, from);
         if (carried !== null) {
             weeks.push({ from, to, median: carried, samples: 0 });
         }
@@ -110,13 +120,31 @@ export function computeReferenceRating(
     return { referenceRating: Math.max(...weeks.map((week) => week.median)), weeks };
 }
 
-function lastRatingBefore(points: RatingPoint[], at: number): number | null {
-    let rating: number | null = null;
+/**
+ * The median of the last week holding points before `boundary`, on the weekly grid that ends at
+ * `gridEnd` — the same grid the window is cut into, continued backwards. Null when the history
+ * begins after the boundary, which is the only case with nothing to seed the window with.
+ */
+function medianOfLastWeekBefore(
+    points: RatingPoint[],
+    boundary: number,
+    gridEnd: number,
+    weekSeconds: number,
+): number | null {
+    let last: RatingPoint | null = null;
     for (const point of points) {
-        if (point.at >= at) {
+        if (point.at >= boundary) {
             break;
         }
-        rating = point.rating;
+        last = point;
     }
-    return rating;
+    if (last === null) {
+        return null;
+    }
+
+    // Weeks are half-open `[from, to)`, so a point sitting exactly on a boundary belongs to the
+    // week that starts there — hence `ceil` and not `floor`.
+    const to = gridEnd - (Math.ceil((gridEnd - last.at) / weekSeconds) - 1) * weekSeconds;
+    const from = to - weekSeconds;
+    return medianOf(points.filter((point) => point.at >= from && point.at < to).map((point) => point.rating));
 }

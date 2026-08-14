@@ -79,7 +79,7 @@ packages/mock-lichess/ подставка вместо Lichess для прого
 ```bash
 npm install                  # из корня: это npm-workspace
 npm run test:contracts       # 107 тестов на контракты
-npm run test:oracle          # 166 тестов на оракул, без сети
+npm run test:oracle          # 171 тест на оракул, без сети
 npm run test:web             # 61 тест на веб, без DOM и без сети
 npm run test:mock            # 16 тестов на стенд вместо Lichess
 ```

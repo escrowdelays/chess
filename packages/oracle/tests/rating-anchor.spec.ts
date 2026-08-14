@@ -87,6 +87,31 @@ describe('the 90-day reference rating', () => {
         expect(referenceOf(points)).toBe(1800);
     });
 
+    it('carries the median of the last week played, not the last point of it', () => {
+        // 1195 and 1357 in one week, then silence. The median of that week is 1276, and the
+        // anchor is a maximum over the weeks, so carrying the raw 1357 into every quiet week
+        // afterwards would make 1357 the anchor — the one-day spike the median exists to absorb,
+        // let through because it happened to be the last game before a break.
+        expect(
+            referenceOf([
+                [daysAgo(60), 1195],
+                [daysAgo(59), 1357],
+            ]),
+        ).toBe(1276);
+    });
+
+    it('takes that median from before the window when the window opens on empty weeks', () => {
+        // Same spike, but the week holding it is outside the 90 days: there is no week inside
+        // the window to carry from, so the grid continues backwards to find one. The whole
+        // window then carries this single number, which makes it the case that matters most.
+        expect(
+            referenceOf([
+                [daysAgo(118), 1195],
+                [daysAgo(117), 1357],
+            ]),
+        ).toBe(1276);
+    });
+
     it('carries the last known rating into weeks with no games, which is what sitting still looks like', () => {
         // Tanked six months ago, quiet ever since: the window holds no points at all, but the
         // player was rated 1500 for every week of it.
