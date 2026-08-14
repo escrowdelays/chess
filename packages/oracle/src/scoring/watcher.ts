@@ -19,7 +19,8 @@ export type WatcherConfig = {
  * §5 of the specification promises that the score appears after `endsAt`; a service that has
  * to be poked over HTTP to produce it does not keep that promise, and the pool's only defence
  * against a silent oracle is to cancel itself and refund everyone. So every pool this oracle
- * has ever admitted somebody to is revisited on a timer.
+ * has ever admitted somebody to is revisited on a timer — until it is finished, and then never
+ * again.
  *
  * A pass never throws. One unreachable pool must not stop the pool next to it from being
  * reported, and there is no error worth propagating to a timer.
@@ -27,6 +28,26 @@ export type WatcherConfig = {
 export class PoolWatcher {
     private timer: NodeJS.Timeout | null = null;
     private running = false;
+
+    /**
+     * Pools that will never need this oracle again.
+     *
+     * The watch list comes from the seat ledger, which is a record of every permit ever signed
+     * and therefore only grows. Without this, a pool that paid out months ago is still read
+     * once a minute forever, and each read is several requests to an endpoint that is the
+     * scarce resource here — so the oldest pools crowd out the live ones the pass exists for.
+     *
+     * Dropping them is safe because `FINALIZED` and `CANCELLED` are terminal: no message moves
+     * a pool out of either, so "there is nothing left to do here" cannot stop being true. Only
+     * a successful read qualifies — a pool that could not be reached has not said anything
+     * about its state and stays on the list.
+     *
+     * Kept in memory rather than on disk on purpose. A restart re-reads each finished pool
+     * once and drops it again, which costs one read apiece; a flag persisted for the wrong
+     * pool would blind the oracle to a live one until somebody went and edited a file. The
+     * cheap failure is the one that heals itself.
+     */
+    private readonly settled = new Set<string>();
 
     constructor(
         private readonly deps: {
@@ -77,7 +98,7 @@ export class PoolWatcher {
         const seen = new Set<string>();
         return [...known, ...this.config.extraPools].filter((address) => {
             const key = address.toRawString();
-            if (seen.has(key)) {
+            if (seen.has(key) || this.settled.has(key)) {
                 return false;
             }
             seen.add(key);
@@ -89,6 +110,17 @@ export class PoolWatcher {
         try {
             const pool = await this.deps.reader.read(address);
             const now = this.deps.now();
+
+            // Checked first because it is the answer for most of the list most of the time: a
+            // pool spends minutes being interesting and the rest of its existence finished.
+            if (pool.state === PoolState.FINALIZED || pool.state === PoolState.CANCELLED) {
+                this.settled.add(address.toRawString());
+                this.deps.logger.info('pool watcher is done with a pool', {
+                    pool: address.toString(),
+                    state: pool.state === PoolState.FINALIZED ? 'FINALIZED' : 'CANCELLED',
+                });
+                return;
+            }
 
             if (pool.state === PoolState.AWAITING_RESULTS || (pool.state === PoolState.RUNNING && now >= pool.config.endsAt)) {
                 await this.deps.scoring.publish(address);

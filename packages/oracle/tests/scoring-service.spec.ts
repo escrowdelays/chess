@@ -126,6 +126,19 @@ function setup(options: SetupOptions = {}) {
     return { scoring, reader, writer, lichess, links, ledger, pool, slept };
 }
 
+/** A second pool in a state of its own, for the tests about which pools get visited at all. */
+const otherPool = (address: Address, state: number) =>
+    poolSnapshot({
+        address,
+        state,
+        config: {
+            oraclePublicKey: 1n,
+            registrationDeadline: STARTS_AT - 1,
+            startsAt: STARTS_AT,
+            endsAt: ENDS_AT,
+        },
+    });
+
 describe('scoring a pool', () => {
     it('fetches each participant in the pool window and reports what they scored', async () => {
         const { scoring, writer, lichess } = setup();
@@ -581,6 +594,97 @@ describe('the watcher', () => {
         await watcher.pass();
 
         expect(writer.chunks).toHaveLength(1);
+    });
+
+    it('stops reading a pool that has settled, and keeps reading the one next to it', async () => {
+        // The watch list is built from every permit this oracle ever signed, so it only grows.
+        // A pool that paid out months ago would otherwise be read once a minute forever, and
+        // what that spends is the endpoint the live pool next to it depends on.
+        const { scoring, reader, ledger } = setup({ state: PoolState.QUARANTINE, quarantineUntil: NOW + 3_600 });
+        const finished = reader.add(otherPool(addressOf(21), PoolState.FINALIZED));
+        for (const address of [POOL, finished.address]) {
+            await ledger.record({
+                poolAddress: address.toRawString(),
+                tonAddress: ALICE.toRawString(),
+                lichessId: 'alice',
+                username: 'alice',
+                issuedAt: STARTS_AT,
+            });
+        }
+        const notes: { message: string; fields?: Record<string, unknown> }[] = [];
+
+        const watcher = new PoolWatcher(
+            {
+                reader,
+                scoring,
+                ledger,
+                now: () => NOW,
+                logger: { ...silentLogger, info: (message, fields) => void notes.push({ message, fields }) },
+            },
+            { intervalMs: 1_000, extraPools: [] },
+        );
+
+        await watcher.pass();
+        await watcher.pass();
+
+        const reads = (address: Address) => reader.reads.filter((raw) => raw === address.toRawString()).length;
+        expect(reads(finished.address)).toBe(1);
+        expect(reads(POOL)).toBe(2);
+        expect(notes).toHaveLength(1);
+        expect(notes[0].fields).toMatchObject({ pool: finished.address.toString(), state: 'FINALIZED' });
+    });
+
+    it('keeps a pool it could not read, because a failed read says nothing about its state', async () => {
+        // Otherwise one bad minute from the endpoint retires a pool the oracle still owes a
+        // score to, and the pool self-cancels on `oracleDeadline` while the oracle sits idle.
+        const { scoring, ledger } = setup();
+        await ledger.record({
+            poolAddress: POOL.toRawString(),
+            tonAddress: ALICE.toRawString(),
+            lichessId: 'alice',
+            username: 'alice',
+            issuedAt: STARTS_AT,
+        });
+        let attempts = 0;
+
+        const watcher = new PoolWatcher(
+            {
+                reader: {
+                    read: async () => {
+                        attempts += 1;
+                        throw OracleError.upstream(ErrorCode.CHAIN_UNAVAILABLE, 'Could not read the pool');
+                    },
+                },
+                scoring,
+                ledger,
+                now: () => NOW,
+                logger: silentLogger,
+            },
+            { intervalMs: 1_000, extraPools: [] },
+        );
+
+        await watcher.pass();
+        await watcher.pass();
+
+        expect(attempts).toBe(2);
+    });
+
+    it('drops a pool named in the config once it is over, same as any other', async () => {
+        // WATCH_POOLS is the list an operator adds by hand, and it reaches the pass through a
+        // different branch than the ledger does. Being named is a reason to look, not a reason
+        // to keep looking after there is nothing left to see.
+        const { scoring, reader, ledger } = setup();
+        const cancelled = reader.add(otherPool(addressOf(22), PoolState.CANCELLED));
+
+        const watcher = new PoolWatcher(
+            { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
+            { intervalMs: 1_000, extraPools: [cancelled.address] },
+        );
+
+        await watcher.pass();
+        await watcher.pass();
+
+        expect(reader.reads).toEqual([cancelled.address.toRawString()]);
     });
 
     it('says why it skipped a pool, and not merely that it did', async () => {
