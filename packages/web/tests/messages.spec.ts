@@ -10,6 +10,8 @@ import {
     faucetMessage,
     GasBudget,
     joinMessage,
+    oraclePrepayment,
+    oraclePrepaymentMessage,
     pokeMessage,
     sponsorMessage,
 } from '../src/chain/messages';
@@ -130,6 +132,38 @@ describe('the messages a wallet is asked to sign', () => {
         // The master forwards most of this to deploy the recipient's jetton wallet, so sending
         // exactly its minimum would leave the mint to be paid out of a balance it does not have.
         expect(BigInt(message.amount)).toBeGreaterThan(FaucetParams.MIN_TON);
+    });
+
+    /**
+     * The prepayment is the one amount in this app that no contract checks, so a mistake in it
+     * is invisible until somebody adds up what the oracle spent against what it was sent.
+     */
+    it.each([
+        // One report chunk, three pokes: the smallest pool there can be costs the same as a
+        // full chunk, because a chunk is a message and not a per-seat price.
+        [2, '0.25'],
+        [25, '0.25'],
+        // Seat 26 opens a second chunk. This step is the whole reason the figure is a function
+        // of the roster cap rather than a constant.
+        [26, '0.35'],
+        // The upper end, and the number the gas chapter of ROADMAP.md arrived at by hand.
+        [250, '1.15'],
+    ])('prices the oracle prepayment for a pool of up to %i players', (maxParticipants, expected) => {
+        expect(oraclePrepayment(maxParticipants)).toBe(toNano(expected));
+    });
+
+    it('pays the oracle the factory names, and says which pool the money is for', () => {
+        const oracle = addressOf(9);
+        const message = oraclePrepaymentMessage({ oracle, maxParticipants: 16, poolSeqno: 42 });
+
+        expect(message.address).toBe(oracle.toString());
+        expect(message.amount).toBe(oraclePrepayment(16).toString());
+
+        const body = bodyOf(message.payload);
+        // Opcode zero is a text comment: a plain transfer a wallet displays and an operator can
+        // read, with the seqno that — together with the sender — identifies the pool.
+        expect(body.loadUint(32)).toBe(0);
+        expect(body.loadStringTail()).toBe('chesscrow pool 42');
     });
 
     it('budgets enough gas for a pool to pay for its own messages', () => {

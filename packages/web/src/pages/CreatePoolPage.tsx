@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Address } from '@ton/core';
 
 import { formatAmount } from '../chain/amount';
-import { createPoolMessage, GasBudget } from '../chain/messages';
+import { createPoolMessage, GasBudget, oraclePrepayment, oraclePrepaymentMessage } from '../chain/messages';
 import { describeChainError, PoolNotFoundError, predictPoolAddress, readFactory, readPool } from '../chain/reader';
 import { PerfType } from '../chain/contracts';
 import { defaultPoolForm, validatePoolForm } from '../chain/terms';
@@ -65,6 +65,11 @@ export function CreatePoolPage() {
     };
 
     const minQuarantine = factoryData.data?.minQuarantinePeriod ?? 0;
+    const oracle = factoryData.data?.oracleAddress ?? null;
+    // Quoted from the field as it is typed, so the price follows the roster cap; a half-typed
+    // number simply has no price to show yet.
+    const plannedMax = /^\d+$/.test(values.maxParticipants.trim()) ? Number(values.maxParticipants.trim()) : null;
+    const prepayment = plannedMax ? oraclePrepayment(plannedMax) : null;
 
     const submit = async () => {
         if (!factory || !address) return;
@@ -93,7 +98,21 @@ export function CreatePoolPage() {
         setSubmitting(true);
         try {
             const poolAddress = predicted.data ?? (await predictPoolAddress(factory, address, seqno));
-            await send([createPoolMessage(factory, seqno, validated.terms)]);
+            // Two messages, one signature. The prepayment is skipped rather than guessed if the
+            // factory never answered: the oracle it names is the only address this app is
+            // willing to send TON to, and a pool without it is served all the same.
+            await send([
+                createPoolMessage(factory, seqno, validated.terms),
+                ...(oracle
+                    ? [
+                          oraclePrepaymentMessage({
+                              oracle,
+                              maxParticipants: validated.terms.maxParticipants,
+                              poolSeqno: seqno,
+                          }),
+                      ]
+                    : []),
+            ]);
 
             if (validated.sponsorDeposit > 0n) {
                 // The deposit is a separate jetton transfer and cannot be sent yet: until the
@@ -361,6 +380,25 @@ export function CreatePoolPage() {
                         'на газ; большая часть остаётся пулу для оплаты собственных сообщений.',
                     )}
                 </p>
+                {oracle && prepayment ? (
+                    <>
+                        <p className="hint">
+                            {t(
+                                'A second message in the same signature sends',
+                                'Второе сообщение в той же подписи отправляет',
+                            )}{' '}
+                            {formatAmount(prepayment, 9)} TON{' '}
+                            {t(
+                                'to the wallet of the oracle towards what it will spend on this pool: the pokes that move it between phases, and the score report, which takes one message per 25 seats. Nothing on chain records this payment — the oracle scores a pool that never sent it in exactly the same way.',
+                                'на кошелёк оракула — в счёт того, что он потратит на этот пул: толчки, переводящие пул между фазами, и публикация счёта, по одному сообщению на каждые 25 мест. В блокчейне этот платёж нигде не учитывается: пул без него оракул считает точно так же.',
+                            )}
+                        </p>
+                        <div className="row">
+                            <span className="muted small">{t('Oracle', 'Оракул')}</span>
+                            <AddressChip address={oracle} />
+                        </div>
+                    </>
+                ) : null}
             </div>
 
             <div className="row">

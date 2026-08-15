@@ -1,4 +1,4 @@
-import { Address, beginCell, Cell } from '@ton/core';
+import { Address, beginCell, Cell, toNano } from '@ton/core';
 
 import {
     buildJettonTransferBody,
@@ -47,6 +47,62 @@ export function createPoolMessage(factory: Address, poolSeqno: number, terms: Po
             .storeUint(0n, 64)
             .storeUint(poolSeqno, 32)
             .storeRef(poolTermsToCell(terms))
+            .endCell(),
+    );
+}
+
+/**
+ * What serving one pool costs the oracle, at the values it attaches to its own messages.
+ *
+ * The oracle pays out of its own wallet for everything the pool cannot pay for itself: the
+ * pokes that move a pool between phases, because nobody is paid for sending one, and the score
+ * report, which travels in chunks of `RESULTS_CHUNK_SIZE` seats so that one message stays
+ * inside the gas limit. Three pokes is the ceiling rather than the rule — the last one, out of
+ * quarantine, is normally sent by whoever wants their share first — and the report is sized on
+ * the roster cap because that is the only number known while the pool is being created.
+ *
+ * These mirror `POKE_VALUE`, `SUBMIT_RESULTS_VALUE` and `RESULTS_CHUNK_SIZE` in the oracle's
+ * config, which are its defaults and not something this app can read. An operator who runs
+ * with other values is the one paying the difference, and it is a difference in TON per pool,
+ * not a broken pool: nothing here is a price the contracts enforce.
+ */
+const ORACLE_POKES_PER_POOL = 3n;
+const ORACLE_POKE_VALUE = toNano('0.05');
+const ORACLE_REPORT_CHUNK_VALUE = toNano('0.1');
+const ORACLE_REPORT_CHUNK_SIZE = 25;
+
+export function oraclePrepayment(maxParticipants: number): bigint {
+    const chunks = BigInt(Math.max(1, Math.ceil(maxParticipants / ORACLE_REPORT_CHUNK_SIZE)));
+    return ORACLE_POKES_PER_POOL * ORACLE_POKE_VALUE + chunks * ORACLE_REPORT_CHUNK_VALUE;
+}
+
+/**
+ * The oracle's costs, paid forward by the creator in the same signature as the pool.
+ *
+ * It is a plain transfer to the oracle's wallet, and deliberately nothing more: no contract
+ * records it, no pool checks it, and an oracle serves a pool that never paid exactly as it
+ * serves one that did. That is the whole design. A payment the service depended on would
+ * create a pool that exists and is ignored — a state somebody has to notice, explain and
+ * repair — and that is worth more than the TON it would save.
+ *
+ * The recipient comes from the factory, which is where the pool itself will read it from when
+ * it decides whose reports to trust. Taking it from this browser's settings would let a
+ * mistyped address quietly send the money to a stranger.
+ */
+export function oraclePrepaymentMessage(args: {
+    oracle: Address;
+    maxParticipants: number;
+    poolSeqno: number;
+}): TonConnectMessage {
+    return message(
+        args.oracle,
+        oraclePrepayment(args.maxParticipants),
+        // A text comment, which is what a wallet shows and what an operator reads. The seqno
+        // alone identifies the pool, because the sender of this transfer is its creator and the
+        // pair (creator, seqno) is what the factory turns into an address.
+        beginCell()
+            .storeUint(0, 32)
+            .storeStringTail(`chesscrow pool ${args.poolSeqno}`)
             .endCell(),
     );
 }
