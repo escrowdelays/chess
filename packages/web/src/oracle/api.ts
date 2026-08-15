@@ -57,6 +57,41 @@ export function describeOracleError(error: unknown, language: Language = 'en'): 
     return messages[error.code] ?? error.message;
 }
 
+/**
+ * A refusal to let this wallet into this pool, in the reader's language.
+ *
+ * Separate from `describeOracleError` because a refusal is not a failure: the request succeeded and
+ * the answer is no, with a code naming which of the pool's own rules was missed. English comes from
+ * the oracle, which writes the numbers into the sentence — "Rating 1420 is below the pool's floor of
+ * 1500" — and Russian comes from this table, which cannot.
+ */
+export function describeEligibilityRefusal(
+    reason: string | undefined,
+    message: string | undefined,
+    language: Language,
+): string {
+    if (language !== 'ru') return message ?? 'The oracle refused this entry.';
+
+    const reasons: Record<string, string> = {
+        NOT_LINKED: 'Сначала привяжите аккаунт Lichess к этому кошельку.',
+        ACCOUNT_CLOSED: 'Этот аккаунт Lichess закрыт.',
+        TOS_VIOLATION: 'Аккаунт Lichess заблокирован за нарушение правил.',
+        NO_RATING_FOR_PERF: 'Для выбранного режима у аккаунта нет рейтинга.',
+        PROVISIONAL_RATING: 'Рейтинг в выбранном режиме ещё предварительный.',
+        RATING_BELOW_MIN: 'Рейтинг ниже минимального значения этого пула.',
+        RATING_ABOVE_MAX: 'Рейтинг выше максимального значения этого пула.',
+        RATING_DROP_TOO_LARGE: 'Текущий рейтинг слишком сильно ниже ориентира за последние 90 дней.',
+        POOL_NOT_IN_REGISTRATION: 'Пул больше не принимает участников.',
+        REGISTRATION_CLOSED: 'Регистрация уже закрыта.',
+        POOL_FULL: 'В пуле нет свободных мест.',
+        NOT_WHITELISTED: 'Этого кошелька нет в белом списке.',
+        ALREADY_JOINED: 'Этот кошелёк уже участвует в пуле.',
+        LICHESS_ID_TAKEN: 'Этот аккаунт Lichess уже занимает место в пуле.',
+        WRONG_ORACLE: 'Пул настроен на другой оракул.',
+    };
+    return (reason && reasons[reason]) || message || 'Оракул отклонил вход в пул.';
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const url = `${settings().oracleUrl}${path}`;
 

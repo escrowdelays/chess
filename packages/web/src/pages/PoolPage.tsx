@@ -9,15 +9,16 @@ import type { PoolView } from '../chain/pool';
 import { describeChainError, readPool } from '../chain/reader';
 import { claimableFor } from '../chain/settlement';
 import { formatClock, formatScorePoints, formatTimestamp, perfTypeName, shortAddress } from '../format';
-import { useNow, useResource } from '../hooks';
+import { useNow, useResource, type Resource } from '../hooks';
 import { useI18n } from '../i18n';
-import { describeOracleError, standings as fetchStandings } from '../oracle/api';
-import { liveTable, type TableRow } from '../oracle/view';
+import { describeOracleError, eligibility, standings as fetchStandings } from '../oracle/api';
+import { liveTable, type LiveTable, type TableRow } from '../oracle/view';
 import { rememberPool } from '../pools-store';
 import { AddressChip, Countdown, Figure, KeyValue, Notice, Spinner, StateBadge } from '../ui/primitives';
 import { useToasts } from '../ui/toasts';
 import { useWallet } from '../wallet';
 import { JoinPanel } from './JoinPanel';
+import { JourneyCard } from './JourneyCard';
 import { SponsorPanel } from './SponsorPanel';
 
 /** How often the page re-reads the pool. A pool changes without telling the browser. */
@@ -85,6 +86,36 @@ function PoolScreen({ pool, now, reload }: { pool: PoolView; now: number; reload
     const deadline = nextDeadline(pool);
     const mySeat = seatOf(pool, address);
     const mine = claimableFor(pool, address);
+
+    /*
+     * Both oracle answers are asked for here and handed down, rather than by each card that wants
+     * one. Two reasons, and the second is the important one.
+     *
+     * The cheap one: the standings and the eligibility verdict are each read by two cards now, and
+     * two components polling the same throttled endpoint would double the traffic for one number.
+     *
+     * The one that matters: the checklist and the table would otherwise be looking at two
+     * different snapshots of the same tournament, taken up to a minute apart, and the share is in
+     * both of them. A player reading "225 tUSDT" in one place and "210 tUSDT" in the other has
+     * found a bug, and would be right to think so.
+     */
+    const livePhase = LIVE_STANDINGS_PHASES.has(pool.state);
+    const loadStandings = useCallback(() => fetchStandings(pool.address), [pool.address]);
+    const live = useResource(livePhase ? loadStandings : null, [pool.address.toString(), livePhase], {
+        intervalMs: STANDINGS_POLL_MS,
+    });
+    const table = useMemo(() => liveTable(pool, live.data), [pool, live.data]);
+
+    // Only while entering is still a question. Outside registration the oracle answers a
+    // pool-level refusal and looks at neither the account nor the rating, so asking would spend a
+    // throttled request on a sentence the page can already say for itself.
+    const asking = pool.state === PoolState.REGISTRATION && !!address && !mySeat;
+    const loadVerdict = useCallback(() => eligibility(pool.address, address!), [pool.address, address]);
+    const verdict = useResource(asking ? loadVerdict : null, [
+        pool.address.toString(),
+        address?.toString(),
+        asking,
+    ]);
 
     const poke = async () => {
         try {
@@ -202,7 +233,17 @@ function PoolScreen({ pool, now, reload }: { pool: PoolView; now: number; reload
                 </Notice>
             ) : null}
 
-            {pool.state === PoolState.REGISTRATION && <JoinPanel pool={pool} onJoined={reload} />}
+            <JourneyCard
+                pool={pool}
+                now={now}
+                verdict={verdict.data}
+                verdictError={verdict.error}
+                table={table}
+            />
+
+            {pool.state === PoolState.REGISTRATION && (
+                <JoinPanel pool={pool} verdict={verdict} onJoined={reload} />
+            )}
             {pool.state === PoolState.REGISTRATION && isCreator(pool, address) && (
                 <SponsorPanel pool={pool} onSent={reload} />
             )}
@@ -250,7 +291,7 @@ function PoolScreen({ pool, now, reload }: { pool: PoolView; now: number; reload
                 </div>
             )}
 
-            <Standings pool={pool} you={address} />
+            <Standings pool={pool} you={address} table={table} live={live} />
             <Rules pool={pool} />
         </div>
     );
@@ -378,16 +419,21 @@ function ClaimExplanation({ pool }: { pool: PoolView }) {
  * Which is why the oracle failing is a line of small print here and not an error: everything the
  * contract knows is on screen either way.
  */
-function Standings({ pool, you }: { pool: PoolView; you: Address | null }) {
+function Standings({
+    pool,
+    you,
+    table,
+    live,
+}: {
+    pool: PoolView;
+    you: Address | null;
+    table: LiveTable;
+    /** The request behind the table, for the two things only the request knows. */
+    live: Pick<Resource<unknown>, 'initial' | 'error'>;
+}) {
     const { language, t } = useI18n();
 
     const livePhase = LIVE_STANDINGS_PHASES.has(pool.state);
-    const load = useCallback(() => fetchStandings(pool.address), [pool.address]);
-    const live = useResource(livePhase ? load : null, [pool.address.toString(), livePhase], {
-        intervalMs: STANDINGS_POLL_MS,
-    });
-
-    const table = liveTable(pool, live.data);
     const columns = {
         points: table.rows.some((row) => row.points !== null),
         games: table.rows.some((row) => row.countedGames !== null),

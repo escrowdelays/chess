@@ -905,6 +905,115 @@ tr.disqualified td.points {
     border-bottom: none;
 }
 
+/* --- the path through a pool --- */
+
+/*
+ * A checklist, not a table: three columns of text would make the marks line up with each other and
+ * with nothing else, and the marks are the only part read at a glance. Each line is a mark, a
+ * label and a sentence, and the label is what the reader scans down.
+ */
+.journey {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.journey-step {
+    display: grid;
+    grid-template-columns: 20px 128px 1fr;
+    gap: 10px;
+    align-items: baseline;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line-soft);
+    font-size: 14px;
+}
+
+.journey-step:last-child {
+    border-bottom: none;
+}
+
+.journey-step .mark {
+    font-family: var(--mono);
+    font-weight: 700;
+    text-align: center;
+    color: var(--muted);
+}
+
+.journey-step .what {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+/* The one line that is the reader's move is the only coloured one: a checklist where every line
+ * shouts is a checklist nobody reads down to the one that matters. */
+.journey-step.now .mark,
+.journey-step.now .what {
+    color: var(--green-text);
+}
+
+.journey-step.now .said {
+    color: var(--title);
+}
+
+.journey-step.done .mark {
+    color: var(--accent);
+}
+
+.journey-step.blocked .mark {
+    color: var(--danger-text);
+}
+
+.journey-step.blocked .said {
+    color: var(--danger-text);
+}
+
+.journey-step.waiting .said,
+.journey-step.unknown .said {
+    color: var(--text);
+}
+
+/* Countdowns in a row, in the order they happen. The one being counted down to is boxed; the ones
+ * behind it stay, because a passed deadline nobody has nudged is exactly what a reader needs. */
+.timeline {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+.timeline .moment {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 4px 9px;
+    border: 1px solid var(--line-soft);
+    background: var(--bg);
+    font-size: 13px;
+}
+
+.timeline .moment .label {
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+.timeline .moment.next {
+    border-color: var(--green-line);
+    background: var(--green-bg);
+}
+
+.timeline .moment.next .label {
+    color: var(--green-text);
+}
+
+.timeline .moment.passed {
+    opacity: 0.6;
+}
+
 details summary {
     cursor: pointer;
     color: var(--muted);
@@ -962,5 +1071,16 @@ code {
 
     h1 {
         font-size: 24px;
+    }
+
+    /* The label goes above its sentence instead of beside it: a 128px column on a phone leaves
+     * four words per line in the column that carries the meaning. */
+    .journey-step {
+        grid-template-columns: 16px 1fr;
+        gap: 4px 10px;
+    }
+
+    .journey-step .said {
+        grid-column: 2;
     }
 }

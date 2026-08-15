@@ -5,9 +5,15 @@ import { joinMessage } from '../chain/messages';
 import { jettonBalanceOf, jettonWalletOf } from '../chain/reader';
 import { seatOf } from '../chain/pool';
 import type { PoolView } from '../chain/pool';
-import { useResource } from '../hooks';
+import { useResource, type Resource } from '../hooks';
 import { useI18n } from '../i18n';
-import { describeOracleError, eligibility, OracleRequestError, requestPermit } from '../oracle/api';
+import {
+    describeEligibilityRefusal,
+    describeOracleError,
+    OracleRequestError,
+    requestPermit,
+    type Eligibility,
+} from '../oracle/api';
 import { Notice, Spinner } from '../ui/primitives';
 import { useToasts } from '../ui/toasts';
 import { useWallet } from '../wallet';
@@ -25,17 +31,25 @@ import { LichessAccountCard } from './LichessAccountCard';
  * Asking first is not decoration. A buy-in the contract rejects is refunded rather than kept,
  * which is correct but costs the player two transfers and a confusing wait; a refusal here
  * costs nothing and says exactly which rule was missed.
+ *
+ * The verdict itself arrives as a prop: the checklist above this panel is drawn from the same
+ * answer, and this is the panel that acts on it rather than the one that owns it.
  */
-export function JoinPanel({ pool, onJoined }: { pool: PoolView; onJoined: () => void }) {
+export function JoinPanel({
+    pool,
+    verdict,
+    onJoined,
+}: {
+    pool: PoolView;
+    verdict: Resource<Eligibility>;
+    onJoined: () => void;
+}) {
     const { language, t } = useI18n();
-    const { address, connected, connect, send } = useWallet();
+    const { address, connected, send } = useWallet();
     const toasts = useToasts();
     const [joining, setJoining] = useState(false);
 
     const seat = seatOf(pool, address);
-
-    const load = useCallback(() => eligibility(pool.address, address!), [pool.address, address]);
-    const verdict = useResource(address && !seat ? load : null, [pool.address.toString(), address?.toString()]);
 
     const balanceLoad = useCallback(
         async () => jettonBalanceOf(await jettonWalletOf(pool.config.jettonMasterAddress, address!)),
@@ -59,24 +73,10 @@ export function JoinPanel({ pool, onJoined }: { pool: PoolView; onJoined: () => 
         );
     }
 
-    if (!connected) {
-        return (
-            <div className="card">
-                <h3>{t('Join this pool', 'Войти в пул')}</h3>
-                <div className="row">
-                    <span className="muted" style={{ flex: 1 }}>
-                        {t(
-                            'Connect a wallet to see whether you may enter.',
-                            'Подключите кошелёк, чтобы проверить возможность входа.',
-                        )}
-                    </span>
-                    <button className="btn primary" onClick={connect}>
-                        {t('Connect', 'Подключить')}
-                    </button>
-                </div>
-            </div>
-        );
-    }
+    // Nothing here works without a wallet, and the checklist above already says so on its first
+    // line, with the button. A second card offering a second Connect would only raise the question
+    // of whether the two do the same thing.
+    if (!connected) return null;
 
     const notLinked = verdict.data && !verdict.data.allowed && verdict.data.reason === 'NOT_LINKED';
     const shortOfTokens = balance.data !== null && balance.data < pool.config.buyIn;
@@ -131,20 +131,9 @@ export function JoinPanel({ pool, onJoined }: { pool: PoolView; onJoined: () => 
                 <Notice kind="error">{describeOracleError(verdict.error, language)}</Notice>
             ) : verdict.data ? (
                 <div className="stack">
-                    {verdict.data.rating ? (
-                        <p className="muted small" style={{ margin: 0 }}>
-                            {verdict.data.lichess?.username}: {verdict.data.rating.current}{' '}
-                            {verdict.data.rating.perf}
-                            {verdict.data.rating.reference !== null
-                                ? t(
-                                      `, against a 90-day anchor of ${verdict.data.rating.reference}`,
-                                      `, ориентир за 90 дней: ${verdict.data.rating.reference}`,
-                                  )
-                                : ''}
-                            .
-                        </p>
-                    ) : null}
-
+                    {/* The account and the rating behind this verdict are lines in the checklist
+                        above, with the pool's own corridor next to them; repeating them here would
+                        be the same two facts in a weaker form. */}
                     {verdict.data.allowed ? (
                         <Notice kind="ok">
                             {t('You may enter.', 'Вы можете войти.')} {t('The buy-in is', 'Взнос')}{' '}
@@ -156,9 +145,7 @@ export function JoinPanel({ pool, onJoined }: { pool: PoolView; onJoined: () => 
                         </Notice>
                     ) : (
                         <Notice kind="warn">
-                            {language === 'ru'
-                                ? russianEligibilityReason(verdict.data.reason, verdict.data.message)
-                                : verdict.data.message}
+                            {describeEligibilityRefusal(verdict.data.reason, verdict.data.message, language)}
                         </Notice>
                     )}
 
@@ -211,25 +198,4 @@ export function JoinPanel({ pool, onJoined }: { pool: PoolView; onJoined: () => 
             {notLinked ? <LichessAccountCard /> : null}
         </div>
     );
-}
-
-function russianEligibilityReason(reason?: string, fallback?: string): string {
-    const reasons: Record<string, string> = {
-        NOT_LINKED: 'Сначала привяжите аккаунт Lichess к этому кошельку.',
-        ACCOUNT_CLOSED: 'Этот аккаунт Lichess закрыт.',
-        TOS_VIOLATION: 'Аккаунт Lichess заблокирован за нарушение правил.',
-        NO_RATING_FOR_PERF: 'Для выбранного режима у аккаунта нет рейтинга.',
-        PROVISIONAL_RATING: 'Рейтинг в выбранном режиме ещё предварительный.',
-        RATING_BELOW_MIN: 'Рейтинг ниже минимального значения этого пула.',
-        RATING_ABOVE_MAX: 'Рейтинг выше максимального значения этого пула.',
-        RATING_DROP_TOO_LARGE: 'Текущий рейтинг слишком сильно ниже ориентира за последние 90 дней.',
-        POOL_NOT_IN_REGISTRATION: 'Пул больше не принимает участников.',
-        REGISTRATION_CLOSED: 'Регистрация уже закрыта.',
-        POOL_FULL: 'В пуле нет свободных мест.',
-        NOT_WHITELISTED: 'Этого кошелька нет в белом списке.',
-        ALREADY_JOINED: 'Этот кошелёк уже участвует в пуле.',
-        LICHESS_ID_TAKEN: 'Этот аккаунт Lichess уже занимает место в пуле.',
-        WRONG_ORACLE: 'Пул настроен на другой оракул.',
-    };
-    return (reason && reasons[reason]) || fallback || 'Оракул отклонил вход в пул.';
 }

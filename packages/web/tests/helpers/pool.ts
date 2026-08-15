@@ -3,7 +3,14 @@ import { Address } from '@ton/core';
 import { PerfType, PoolState } from '../../src/chain/contracts';
 import type { PoolConfigView } from '../../src/chain/contracts';
 import type { PoolView, Seat } from '../../src/chain/pool';
-import type { ListedPool, OraclePool, PoolListing, Standings, StandingsRow } from '../../src/oracle/api';
+import type {
+    Eligibility,
+    ListedPool,
+    OraclePool,
+    PoolListing,
+    Standings,
+    StandingsRow,
+} from '../../src/oracle/api';
 
 /** 1 tUSDT: six decimals, the same unit the contract suite uses. */
 export const UNIT = 1_000_000n;
@@ -131,6 +138,23 @@ export function listedPool(address: Address, overrides: Partial<ListedPool> = {}
 
 export function poolListing(pools: ListedPool[], overrides: Partial<PoolListing> = {}): PoolListing {
     return { computedAt: 1_800_005_000, pools, unreachable: [], ...overrides };
+}
+
+/**
+ * An eligibility answer, allowed by default.
+ *
+ * A refusal is built by passing `allowed: false` with a reason, and the account and rating fields
+ * are set to null by the caller when the refusal came before the oracle looked at them — which is
+ * most of them, and the whole reason this fixture is not just `{ allowed }`.
+ */
+export function verdict(overrides: Partial<Eligibility> = {}): Eligibility {
+    return {
+        allowed: true,
+        pool: oraclePool(addressOf(7)),
+        lichess: { id: 'alice', username: 'alice' },
+        rating: { perf: 'blitz', current: 1680, reference: 1700, gamesPlayed: 412 },
+        ...overrides,
+    };
 }
 
 type StandingsInput = { address: Address | string; points: number } & Partial<Omit<StandingsRow, 'address'>>;
