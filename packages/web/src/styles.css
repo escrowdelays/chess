@@ -279,6 +279,38 @@ button {
     flex: 1;
 }
 
+/**
+ * One card, two lists. Built like the language switch rather than like the top bar's underlined
+ * nav: these tabs choose what a card shows, they do not navigate, and a reader should be able to
+ * tell those apart without pressing anything.
+ */
+.tabs {
+    display: inline-flex;
+    padding: 2px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+}
+
+.tabs button {
+    border: 0;
+    padding: 5px 12px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font-family: var(--sans);
+    font-size: 13px;
+    letter-spacing: 0.04em;
+}
+
+.tabs button:hover {
+    color: var(--text);
+}
+
+.tabs button.active {
+    background: var(--panel-2);
+    color: var(--title);
+}
+
 main {
     width: 100%;
     max-width: 1080px;
@@ -734,6 +766,12 @@ tr.disqualified td {
 
 tr.disqualified td.points {
     text-decoration: line-through;
+}
+
+/* A number the oracle counted but has not published to the contract yet. */
+.provisional {
+    border-bottom: 1px dashed var(--line);
+    cursor: help;
 }
 
 .tag {

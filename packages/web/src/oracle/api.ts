@@ -7,9 +7,14 @@ import type { Language } from '../i18n';
  * The calls the app makes to the oracle, and nothing else.
  *
  * A small set on purpose: binding an account — a challenge for the wallet to sign, then the
- * login itself — asking whether a wallet may enter a pool, and asking for the signed permit that
- * a buy-in carries. The score is read from the contract instead: the oracle's scoring endpoints
- * re-stream every participant's games to answer and are behind an admin token for that reason.
+ * login itself — asking whether a wallet may enter a pool, asking for the signed permit that a
+ * buy-in carries, and the two read-only lists the chain cannot answer: which pools exist, and
+ * what everybody has scored so far.
+ *
+ * Those last two are conveniences and are treated as such everywhere they are used. The score a
+ * pool pays by is the one in the contract, and the pool page reads it from there; a provisional
+ * table only fills in the gap between the first game and the report, and a pool's own page works
+ * with the oracle switched off.
  */
 
 export type OracleFailure = {
@@ -146,23 +151,42 @@ export async function linkOf(tonAddress: Address): Promise<AccountLink | null> {
     }
 }
 
+/**
+ * How the oracle describes a pool: the same object in every answer that mentions one.
+ *
+ * Jetton amounts arrive as decimal strings because a pot does not fit in a JSON number, and the
+ * phase arrives as a lowercase name rather than the numeric state — `oracle/view.ts` turns it
+ * back into the `PoolPhase` the badge and the rest of the app already speak.
+ */
+export type OraclePool = {
+    address: string;
+    state: string;
+    participantCount: number;
+    maxParticipants: number;
+    minParticipants: number;
+    pot: string;
+    buyIn: string;
+    jettonMasterAddress: string;
+    registrationDeadline: number;
+    startsAt: number;
+    endsAt: number;
+    gameRules: {
+        gameLimit: number;
+        perfType: number;
+        clockInitial: number;
+        clockIncrement: number;
+        minRating: number;
+        maxRating: number;
+        maxRatingDrop: number;
+    };
+    whitelistEnabled: boolean;
+};
+
 export type Eligibility = {
     allowed: boolean;
     reason?: string;
     message?: string;
-    pool: {
-        address: string;
-        state: string;
-        participantCount: number;
-        maxParticipants: number;
-        minParticipants: number;
-        buyIn: string;
-        jettonMasterAddress: string;
-        registrationDeadline: number;
-        startsAt: number;
-        endsAt: number;
-        whitelistEnabled: boolean;
-    };
+    pool: OraclePool;
     lichess: { id: string; username: string } | null;
     rating: { perf: string; current: number; reference: number | null; gamesPlayed: number } | null;
 };
@@ -189,3 +213,64 @@ export const requestPermit = (pool: Address, tonAddress: Address) =>
         method: 'POST',
         body: JSON.stringify({ poolAddress: pool.toString(), tonAddress: tonAddress.toString() }),
     });
+
+export type StandingsRow = {
+    address: string;
+    /** Null for a seat whose Lichess account the oracle cannot name; it still scores a zero. */
+    username: string | null;
+    /** Doubled, as everywhere: a win is 2 and a draw is 1. */
+    points: number;
+    countedGames: number;
+    gamesSeen: number;
+};
+
+export type Standings = {
+    pool: OraclePool;
+    provisional: boolean;
+    /** When the oracle last walked the games. The answer is cached, so this is not "now". */
+    computedAt: number;
+    totalPoints: number;
+    standings: StandingsRow[];
+};
+
+/**
+ * The provisional table, while the tournament is on.
+ *
+ * Null rather than a throw when there is no live table to show. `NO_LIVE_STANDINGS` is the answer
+ * for a pool that has not started and for one the contract has already scored, and the client
+ * does the same thing in both cases — reads the chain — so it is a state and not a failure. It
+ * also happens by itself: a pool that finalizes between two polls answers 409 to the poll that
+ * was already in flight, and a page must not grow an error banner because a tournament ended.
+ */
+export async function standings(pool: Address): Promise<Standings | null> {
+    try {
+        return await request<Standings>(`/pools/${pool.toString()}/standings`);
+    } catch (error) {
+        if (error instanceof OracleRequestError && error.code === 'NO_LIVE_STANDINGS') return null;
+        throw error;
+    }
+}
+
+export type ListedPool = OraclePool & {
+    /** Finalized or cancelled: nothing will happen to it again. Listed anyway, as history. */
+    settled: boolean;
+    /** Anybody could enter right now — phase, clock and seats, none of it about a wallet. */
+    open: boolean;
+};
+
+export type PoolListing = {
+    /** When the oracle last read the chain for this list; it is cached for about a minute. */
+    computedAt: number;
+    pools: ListedPool[];
+    /** Known pools the oracle could not read. Named rather than dropped; see the roadmap. */
+    unreachable: string[];
+};
+
+/**
+ * Every pool this oracle knows about.
+ *
+ * Asked without `?open=1` on purpose. Each row carries the same `open` flag the filter uses, so
+ * one answer serves both the whole list and the joinable part of it, and a reader who unticks the
+ * box does not spend a request — nor wait out the list's TTL to see a pool that just closed.
+ */
+export const pools = () => request<PoolListing>('/pools');

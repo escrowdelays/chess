@@ -13,11 +13,16 @@ import { hrefFor, navigate } from '../router';
 import { AddressChip, Figure, Notice, StateBadge } from '../ui/primitives';
 import { useToasts } from '../ui/toasts';
 import { LichessAccountCard } from './LichessAccountCard';
+import { PublicPools } from './PublicPools';
 
 export function HomePage() {
     const { t } = useI18n();
     const factory = factoryAddress();
     const [remembered, setRemembered] = useState(() => rememberedPools());
+    // A browser that has seen nothing opens on the oracle's list instead of on an empty one: an
+    // empty list is the least useful thing a first screen can show, and it is the state every
+    // newcomer arrives in.
+    const [tab, setTab] = useState<'mine' | 'public'>(() => (remembered.length > 0 ? 'mine' : 'public'));
 
     return (
         <div className="stack">
@@ -44,31 +49,46 @@ export function HomePage() {
 
             <div className="card">
                 <div className="row">
-                    <h2 style={{ flex: 1 }}>{t('Pools you have opened', 'Открытые вами пулы')}</h2>
+                    <div className="tabs" aria-label={t('Which pools to list', 'Какие пулы показывать')}>
+                        <button className={tab === 'mine' ? 'active' : ''} onClick={() => setTab('mine')}>
+                            {t('Pools you have opened', 'Открытые вами')}
+                        </button>
+                        <button className={tab === 'public' ? 'active' : ''} onClick={() => setTab('public')}>
+                            {t('Public pools', 'Публичные пулы')}
+                        </button>
+                    </div>
+                    <div className="spacer" />
                     <a className="btn small" href={hrefFor({ name: 'create' })}>
                         {t('Create a pool', 'Создать пул')}
                     </a>
                 </div>
-                <p className="hint" style={{ marginTop: 0 }}>
-                    {t(
-                        'There is no registry of pools on chain — a pool is a contract at an address, and this list is just what this browser has seen.',
-                        'В блокчейне нет реестра пулов: каждый пул — отдельный контракт по своему адресу, а здесь показаны только пулы, которые видел этот браузер.',
-                    )}
-                </p>
-                {remembered.length === 0 ? (
-                    <div className="list-empty">{t('Nothing yet.', 'Пока ничего нет.')}</div>
+
+                {tab === 'mine' ? (
+                    <>
+                        <p className="hint" style={{ marginTop: 12 }}>
+                            {t(
+                                'What this browser has seen, kept in it and nowhere else: a pool is a contract at an address, and forgetting one here loses the shortcut, not the pool.',
+                                'То, что видел этот браузер, и больше нигде: пул — это контракт по своему адресу, и «забыть» его здесь значит потерять ссылку, а не пул.',
+                            )}
+                        </p>
+                        {remembered.length === 0 ? (
+                            <div className="list-empty">{t('Nothing yet.', 'Пока ничего нет.')}</div>
+                        ) : (
+                            remembered.map((pool) => (
+                                <PoolRow
+                                    key={pool.address}
+                                    address={pool.address}
+                                    role={pool.role}
+                                    onForget={() => {
+                                        forgetPool(pool.address);
+                                        setRemembered(rememberedPools());
+                                    }}
+                                />
+                            ))
+                        )}
+                    </>
                 ) : (
-                    remembered.map((pool) => (
-                        <PoolRow
-                            key={pool.address}
-                            address={pool.address}
-                            role={pool.role}
-                            onForget={() => {
-                                forgetPool(pool.address);
-                                setRemembered(rememberedPools());
-                            }}
-                        />
-                    ))
+                    <PublicPools />
                 )}
             </div>
 

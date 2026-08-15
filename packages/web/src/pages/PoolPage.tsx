@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { Address } from '@ton/core';
 
 import { formatTokens } from '../chain/amount';
 import { PoolState } from '../chain/contracts';
 import { claimMessage, pokeMessage } from '../chain/messages';
 import { dueTransition, isCreator, nextDeadline, phaseOf, seatOf } from '../chain/pool';
-import type { PoolView, Seat } from '../chain/pool';
+import type { PoolView } from '../chain/pool';
 import { describeChainError, readPool } from '../chain/reader';
-import { claimableFor, projectedShare } from '../chain/settlement';
+import { claimableFor } from '../chain/settlement';
 import { formatClock, formatScorePoints, formatTimestamp, perfTypeName, shortAddress } from '../format';
 import { useNow, useResource } from '../hooks';
 import { useI18n } from '../i18n';
+import { describeOracleError, standings as fetchStandings } from '../oracle/api';
+import { liveTable, type TableRow } from '../oracle/view';
 import { rememberPool } from '../pools-store';
 import { AddressChip, Countdown, Figure, KeyValue, Notice, Spinner, StateBadge } from '../ui/primitives';
 import { useToasts } from '../ui/toasts';
@@ -20,6 +22,23 @@ import { SponsorPanel } from './SponsorPanel';
 
 /** How often the page re-reads the pool. A pool changes without telling the browser. */
 const POLL_MS = 6000;
+
+/**
+ * How often the page asks the oracle for the provisional table.
+ *
+ * A minute rather than the six seconds the chain gets: the answer is cached on the oracle for five
+ * minutes anyway, because computing it costs a stream of games per participant, and a chess game
+ * takes minutes to play. Asking faster would move no number and would spend the rate limit that
+ * the permits and the reports share.
+ */
+const STANDINGS_POLL_MS = 60_000;
+
+/** The phases the oracle will answer for; outside them the contract holds the score. */
+const LIVE_STANDINGS_PHASES = new Set<number>([
+    PoolState.RUNNING,
+    PoolState.AWAITING_RESULTS,
+    PoolState.QUARANTINE,
+]);
 
 export function PoolPage({ address }: { address: string }) {
     const { language, t } = useI18n();
@@ -348,13 +367,60 @@ function ClaimExplanation({ pool }: { pool: PoolView }) {
     );
 }
 
+/**
+ * The roster, and the score if anybody knows one.
+ *
+ * The rows are the pool's own registry, always: a table assembled from the oracle's answer would
+ * empty itself the moment the oracle did, and this page is the one place where a player looks for
+ * money that is already theirs. What the oracle adds is the two things the contract cannot say —
+ * which Lichess account a seat belongs to, and what it has scored before the report is published.
+ *
+ * Which is why the oracle failing is a line of small print here and not an error: everything the
+ * contract knows is on screen either way.
+ */
 function Standings({ pool, you }: { pool: PoolView; you: Address | null }) {
-    const { t } = useI18n();
-    const scored = pool.state === PoolState.QUARANTINE || pool.state === PoolState.FINALIZED;
+    const { language, t } = useI18n();
+
+    const livePhase = LIVE_STANDINGS_PHASES.has(pool.state);
+    const load = useCallback(() => fetchStandings(pool.address), [pool.address]);
+    const live = useResource(livePhase ? load : null, [pool.address.toString(), livePhase], {
+        intervalMs: STANDINGS_POLL_MS,
+    });
+
+    const table = liveTable(pool, live.data);
+    const columns = {
+        points: table.rows.some((row) => row.points !== null),
+        games: table.rows.some((row) => row.countedGames !== null),
+        share: table.rows.some((row) => row.share !== null),
+    };
 
     return (
         <div className="card">
-            <h3>{scored ? t('Standings', 'Таблица результатов') : t('Players', 'Игроки')}</h3>
+            <div className="row">
+                <h3 style={{ flex: 1, margin: 0 }}>
+                    {columns.points ? t('Standings', 'Таблица результатов') : t('Players', 'Игроки')}
+                </h3>
+                {live.initial ? <Spinner /> : null}
+                {table.provisional ? <span className="tag">{t('provisional', 'предварительно')}</span> : null}
+            </div>
+
+            {table.provisional ? (
+                <p className="hint" style={{ marginTop: 8 }}>
+                    {t(
+                        'Provisional. The score the pool pays by is the one the oracle publishes to the contract after the tournament ends; this is the same count, run early.',
+                        'Предварительно. Пул платит по счёту, который оракул публикует в контракт после окончания турнира; здесь тот же расчёт, сделанный заранее.',
+                    )}{' '}
+                    {table.computedAt ? (
+                        <span className="muted">
+                            {t(
+                                `Games counted as of ${formatTimestamp(table.computedAt, language)}; the page asks again every minute.`,
+                                `Партии учтены на ${formatTimestamp(table.computedAt, language)}; страница обновляет таблицу раз в минуту.`,
+                            )}
+                        </span>
+                    ) : null}
+                </p>
+            ) : null}
+
             {pool.seats.length === 0 ? (
                 <div className="list-empty">{t('Nobody has joined yet.', 'Пока никто не присоединился.')}</div>
             ) : (
@@ -363,25 +429,37 @@ function Standings({ pool, you }: { pool: PoolView; you: Address | null }) {
                         <tr>
                             <th>{t('Player', 'Игрок')}</th>
                             <th className="num">{t('Paid in', 'Внесено')}</th>
-                            {scored ? <th className="num">{t('Points', 'Очки')}</th> : null}
-                            {scored ? <th className="num">{t('Share', 'Доля')}</th> : null}
+                            {columns.points ? <th className="num">{t('Points', 'Очки')}</th> : null}
+                            {columns.games ? <th className="num">{t('Games counted', 'Партий в зачёт')}</th> : null}
+                            {columns.share ? <th className="num">{t('Share', 'Доля')}</th> : null}
                             <th />
                         </tr>
                     </thead>
                     <tbody>
-                        {pool.seats.map((seat) => (
+                        {table.rows.map((row) => (
                             <SeatRow
-                                key={seat.address.toString()}
+                                key={row.seat.address.toString()}
                                 pool={pool}
-                                seat={seat}
-                                scored={scored}
+                                row={row}
+                                columns={columns}
                                 you={you}
                             />
                         ))}
                     </tbody>
                 </table>
             )}
-            {scored && pool.disqualifiedCount > 0 ? (
+
+            {livePhase && live.error ? (
+                <p className="hint">
+                    {t(
+                        'The oracle is not answering, so this is the contract on its own: no logins and no running score until it does.',
+                        'Оракул не отвечает, поэтому здесь только данные контракта: без логинов и без текущего счёта, пока он не ответит.',
+                    )}{' '}
+                    <span className="muted">{describeOracleError(live.error, language)}</span>
+                </p>
+            ) : null}
+
+            {pool.disqualifiedCount > 0 && columns.share ? (
                 <p className="hint">
                     {t(
                         "A disqualified player's buy-in stays in the pot and is divided among the rest, which is why the shares above went up rather than the pot going down.",
@@ -395,23 +473,24 @@ function Standings({ pool, you }: { pool: PoolView; you: Address | null }) {
 
 function SeatRow({
     pool,
-    seat,
-    scored,
+    row,
+    columns,
     you,
 }: {
     pool: PoolView;
-    seat: Seat;
-    scored: boolean;
+    row: TableRow;
+    columns: { points: boolean; games: boolean; share: boolean };
     you: Address | null;
 }) {
     const { t } = useI18n();
+    const { seat } = row;
     const isYou = !!you && seat.address.equals(you);
-    const share = projectedShare(pool, seat);
 
     return (
         <tr className={`${isYou ? 'you' : ''} ${seat.disqualified ? 'disqualified' : ''}`.trim()}>
             <td>
                 <span className="row" style={{ gap: 8 }}>
+                    {row.username ? <span className="mono">{row.username}</span> : null}
                     <AddressChip address={seat.address} label={shortAddress(seat.address.toString(), 6)} />
                     {isYou ? <span className="tag you">{t('you', 'вы')}</span> : null}
                     {pool.creatorAddress.equals(seat.address) ? (
@@ -420,17 +499,53 @@ function SeatRow({
                 </span>
             </td>
             <td className="num">{formatTokens(seat.buyInPaid)}</td>
-            {scored ? (
+            {columns.points ? (
                 <td className="num points">
-                    {seat.scoreReported || seat.disqualified ? formatScorePoints(seat.scorePoints) : '—'}
+                    <Provisional provisional={row.provisional}>
+                        {row.points === null ? '—' : formatScorePoints(row.points)}
+                    </Provisional>
                 </td>
             ) : null}
-            {scored ? <td className="num">{seat.disqualified ? '—' : formatTokens(share)}</td> : null}
+            {columns.games ? (
+                <td className="num">
+                    {row.countedGames === null ? '—' : `${row.countedGames} / ${row.gamesSeen ?? 0}`}
+                </td>
+            ) : null}
+            {columns.share ? (
+                <td className="num">
+                    <Provisional provisional={row.provisional}>
+                        {row.share === null ? '—' : formatTokens(row.share)}
+                    </Provisional>
+                </td>
+            ) : null}
             <td>
                 {seat.disqualified ? <span className="tag dq">{t('disqualified', 'дисквалифицирован')}</span> : null}
                 {seat.claimed ? <span className="tag paid">{t('claimed', 'получено')}</span> : null}
             </td>
         </tr>
+    );
+}
+
+/**
+ * Marks a number that came from the oracle rather than from the contract.
+ *
+ * Per cell and not per table, because a report arrives in chunks: while it lands, some rows are
+ * already what the pool will pay and the rest are still an estimate, and a heading cannot say
+ * that about a single row.
+ */
+function Provisional({ provisional, children }: { provisional: boolean; children: ReactNode }) {
+    const { t } = useI18n();
+    if (!provisional) return <>{children}</>;
+    return (
+        <span
+            className="provisional"
+            title={t(
+                'Counted by the oracle, not yet published to the contract',
+                'Посчитано оракулом, в контракт ещё не опубликовано',
+            )}
+        >
+            {children}
+        </span>
     );
 }
 
