@@ -11,8 +11,15 @@ import { MemorySeatLedger } from '../src/permits/ledger';
 import { PermitService } from '../src/permits/service';
 import { DAY_SECONDS } from '../src/rating/anchor';
 import { ScoringService } from '../src/scoring/service';
+import { poolGame } from './helpers/games';
 import { blitzUser, historyEntry, StubLichessClient } from './helpers/lichess';
-import { addressOf, poolSnapshot, StubPoolReader, StubPoolWriter } from './helpers/pool';
+import {
+    addressOf,
+    poolSnapshot,
+    StubPoolReader,
+    StubPoolWriter,
+    type ParticipantInput,
+} from './helpers/pool';
 import { PROOF_RULES, testWallet } from './helpers/wallet';
 
 const oracleKeys = keyPairFromSeed(Buffer.alloc(32, 7));
@@ -29,6 +36,11 @@ function setup(
         requestsPerMinute?: number;
         state?: number;
         adminToken?: string;
+        /** Seats in the pool, each with its Lichess account already bound to its wallet. */
+        participants?: ParticipantInput[];
+        /** The tournament window. The default is a pool whose registration is still open. */
+        startsAt?: number;
+        endsAt?: number;
     } = {},
 ) {
     const lichess = new StubLichessClient();
@@ -37,21 +49,30 @@ function setup(
     ]);
     lichess.addCode('code-1', 'alice');
 
+    const participants = options.participants ?? [];
     const reader = new StubPoolReader();
     reader.add(
         poolSnapshot({
             address: POOL,
             state: options.state ?? PoolState.REGISTRATION,
+            participants,
             config: {
                 oraclePublicKey: BigInt(`0x${oracleKeys.publicKey.toString('hex')}`),
                 registrationDeadline: NOW + 3600,
-                startsAt: NOW + 3600,
-                endsAt: NOW + 10800,
+                startsAt: options.startsAt ?? NOW + 3600,
+                endsAt: options.endsAt ?? NOW + 10800,
             },
         }),
     );
 
-    const store = new MemoryLinkStore();
+    const store = new MemoryLinkStore(
+        participants.map((entry) => ({
+            tonAddress: entry.address.toRawString(),
+            lichessId: entry.lichessId,
+            username: entry.lichessId,
+            linkedAt: NOW,
+        })),
+    );
     const now = () => NOW;
     const linking = new LinkingService(
         { store, lichess, now },
@@ -72,7 +93,7 @@ function setup(
     const writer = new StubPoolWriter();
     const scoring = new ScoringService(
         { reader, writer, links: store, ledger, lichess, now, sleep: async () => undefined, logger: silentLogger },
-        { chunkSize: 25, settleAttempts: 3, settleIntervalMs: 1_000 },
+        { chunkSize: 25, settleAttempts: 3, settleIntervalMs: 1_000, standingsTtlSeconds: 300 },
     );
 
     const app = buildApp({
@@ -158,6 +179,120 @@ describe('the scoring endpoints', () => {
 
         expect(response.body).toMatchObject({ totalPoints: 0, scores: [], unresolved: [] });
         expect(writer.chunks).toHaveLength(0);
+    });
+});
+
+/**
+ * The one endpoint players read during a tournament, and the only public one that costs
+ * Lichess requests. Two things are checked: that it says the same thing the admin report says,
+ * and that it cannot be used to spend the quota the report depends on.
+ */
+describe('GET /pools/:pool/standings', () => {
+    const TOKEN = 'a-sufficiently-long-admin-token';
+    const BRUNO = addressOf(11);
+    const CARLA = addressOf(12);
+    const PLAYERS: ParticipantInput[] = [
+        { address: BRUNO, lichessId: 'bruno' },
+        { address: CARLA, lichessId: 'carla' },
+    ];
+
+    /** A pool halfway through its window, which is the state this endpoint exists for. */
+    const live = (extra: Parameters<typeof setup>[0] = {}) => {
+        const context = setup({
+            state: PoolState.RUNNING,
+            participants: PLAYERS,
+            startsAt: NOW - 3600,
+            endsAt: NOW + 3600,
+            ...extra,
+        });
+        context.lichess.addGames('bruno', [
+            poolGame({ white: 'bruno', black: 'dave', at: NOW - 3000, winner: 'white' }),
+            poolGame({ id: 'b2', white: 'erin', black: 'bruno', at: NOW - 2400 }),
+        ]);
+        context.lichess.addGames('carla', []);
+        return context;
+    };
+
+    it('shows the table, how old it is, and that it is not final', async () => {
+        const { app } = live();
+
+        const response = await request(app).get(`/pools/${POOL.toString()}/standings`).expect(200);
+
+        expect(response.body).toMatchObject({
+            provisional: true,
+            computedAt: NOW,
+            totalPoints: 3,
+            pool: { state: 'running', participantCount: 2 },
+        });
+        // Best first, and the games looked at are shown next to the ones that counted: a
+        // player checking their own row wants to know whether the oracle saw their games.
+        expect(response.body.standings).toEqual([
+            { address: BRUNO.toString(), username: 'bruno', points: 3, countedGames: 2, gamesSeen: 2 },
+            { address: CARLA.toString(), username: 'carla', points: 0, countedGames: 0, gamesSeen: 0 },
+        ]);
+    });
+
+    it('agrees with the admin report about the score', async () => {
+        // The public view is a narrower projection of the same pass; if these two ever differ,
+        // one of the two tables is lying to somebody who can compare them.
+        const { app } = live({ adminToken: TOKEN });
+
+        const table = await request(app).get(`/pools/${POOL.toString()}/standings`).expect(200);
+        const report = await request(app)
+            .get(`/pools/${POOL.toString()}/results`)
+            .set('Authorization', `Bearer ${TOKEN}`)
+            .expect(200);
+
+        const points = (rows: { address: string; points: number }[]) =>
+            Object.fromEntries(rows.map((row) => [row.address, row.points]));
+        expect(points(table.body.standings)).toEqual(points(report.body.scores));
+        expect(table.body.totalPoints).toBe(report.body.totalPoints);
+    });
+
+    it('says nothing about why a game was not counted', async () => {
+        // Whose games were rated, against whom, inside which window: that is a description of
+        // a person's play, and it stays on the endpoint an operator has a token for.
+        const { app } = live();
+
+        const response = await request(app).get(`/pools/${POOL.toString()}/standings`).expect(200);
+
+        expect(JSON.stringify(response.body)).not.toContain('rejected');
+    });
+
+    it('reads Lichess once for a page that keeps refreshing', async () => {
+        const { app, lichess } = live();
+
+        for (let attempt = 0; attempt < 4; attempt++) {
+            await request(app).get(`/pools/${POOL.toString()}/standings`).expect(200);
+        }
+
+        expect(lichess.gameQueries).toHaveLength(2);
+    });
+
+    it('answers 409 for a pool with no live table, with a code to branch on', async () => {
+        const { app } = live({ state: PoolState.FINALIZED });
+
+        const response = await request(app).get(`/pools/${POOL.toString()}/standings`).expect(409);
+
+        expect(response.body.error).toBe(ErrorCode.NO_LIVE_STANDINGS);
+    });
+
+    it('answers 404 for a pool that is not there', async () => {
+        const { app } = live();
+
+        await request(app).get(`/pools/${addressOf(99).toString()}/standings`).expect(404);
+    });
+
+    it('is throttled like everything else that reaches Lichess', async () => {
+        // Being public is what makes this necessary: the cache protects the quota against a
+        // page that refreshes, and the throttle against somebody who means to spend it.
+        const { app } = live({ requestsPerMinute: 2 });
+
+        await request(app).get(`/pools/${POOL.toString()}/standings`).expect(200);
+        await request(app).get(`/pools/${POOL.toString()}/standings`).expect(200);
+        const third = await request(app).get(`/pools/${POOL.toString()}/standings`).expect(429);
+
+        expect(third.body.error).toBe(ErrorCode.TOO_MANY_REQUESTS);
     });
 });
 

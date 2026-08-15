@@ -43,6 +43,7 @@ type SetupOptions = {
     links?: { address: Address; lichessId: string }[];
     seats?: Partial<SeatRecord>[];
     chunkSize?: number;
+    standingsTtlSeconds?: number;
     now?: number;
     gameLimit?: number;
     oracleAddress?: Address;
@@ -108,6 +109,8 @@ function setup(options: SetupOptions = {}) {
     const writer = new StubPoolWriter(options.writerAddress ?? ORACLE_WALLET);
     /** Nothing here ever waits; the list is only here to prove when something would have. */
     const slept: number[] = [];
+    /** Movable, so a test about a cache can step over its TTL instead of waiting for it. */
+    const clock = { now: options.now ?? NOW };
 
     const scoring = new ScoringService(
         {
@@ -116,14 +119,19 @@ function setup(options: SetupOptions = {}) {
             links,
             ledger,
             lichess,
-            now: () => options.now ?? NOW,
+            now: () => clock.now,
             sleep: async (ms) => void slept.push(ms),
             logger: silentLogger,
         },
-        { chunkSize: options.chunkSize ?? 25, settleAttempts: 3, settleIntervalMs: 1_000 },
+        {
+            chunkSize: options.chunkSize ?? 25,
+            settleAttempts: 3,
+            settleIntervalMs: 1_000,
+            standingsTtlSeconds: options.standingsTtlSeconds ?? 300,
+        },
     );
 
-    return { scoring, reader, writer, lichess, links, ledger, pool, slept };
+    return { scoring, reader, writer, lichess, links, ledger, pool, slept, clock };
 }
 
 /** The watcher's own settings. The grace is zero unless the test is about the grace. */
@@ -386,6 +394,151 @@ describe('getting the table onto the chain', () => {
 
         await expect(scoring.publish(POOL)).rejects.toMatchObject({ code: ErrorCode.WRONG_ORACLE });
         expect(writer.chunks).toHaveLength(0);
+    });
+});
+
+/**
+ * The table anybody may read while the tournament is on.
+ *
+ * The rules behind it are the ones already checked above — it is the same pass — so what is
+ * being checked here is the price of an answer. Every one of these tests is about the same
+ * failure: a page that shows a live table is refreshed by a timer and by everyone who opens
+ * it, and a pass per reader is a stream of games per participant per reader against a site
+ * that bans by IP. The ban would land on the oracle that still owes this pool a report.
+ */
+describe('the live table', () => {
+    const running = (options: SetupOptions = {}) =>
+        setup({ state: PoolState.RUNNING, now: STARTS_AT + 60, ...options });
+
+    it('scores a tournament that is still being played', async () => {
+        const { scoring, lichess } = running();
+        lichess.addGames('alice', [poolGame({ white: 'alice', black: 'dave', at: STARTS_AT + 30, winner: 'white' })]);
+        lichess.addGames('bob', []);
+
+        const { report, computedAt } = await scoring.standings(POOL);
+
+        expect(computedAt).toBe(STARTS_AT + 60);
+        expect(report.totalPoints).toBe(2);
+        expect(report.scores.map((score) => [score.seat.username, score.card.points])).toEqual([
+            ['alice', 2],
+            ['bob', 0],
+        ]);
+    });
+
+    it('reads Lichess once however many times it is asked inside the TTL', async () => {
+        const { scoring, lichess } = running();
+        lichess.addGames('alice', []);
+        lichess.addGames('bob', []);
+
+        for (let attempt = 0; attempt < 5; attempt++) {
+            await scoring.standings(POOL);
+        }
+
+        expect(lichess.gameQueries).toHaveLength(2);
+    });
+
+    it('joins the pass already running instead of starting a second one', async () => {
+        // Two tabs opened together, or a page and its own refresh timer: both arrive before
+        // anything has been cached, and a cache written at the end of the pass cannot help.
+        const { scoring, lichess } = running();
+        lichess.addGames('alice', []);
+        lichess.addGames('bob', []);
+
+        const [first, second] = await Promise.all([scoring.standings(POOL), scoring.standings(POOL)]);
+
+        expect(lichess.gameQueries).toHaveLength(2);
+        expect(second).toBe(first);
+    });
+
+    it('computes again once the TTL is over', async () => {
+        const { scoring, lichess, clock } = running({ standingsTtlSeconds: 300 });
+        lichess.addGames('alice', []);
+        lichess.addGames('bob', []);
+
+        await scoring.standings(POOL);
+        clock.now += 299;
+        await scoring.standings(POOL);
+        expect(lichess.gameQueries).toHaveLength(2);
+
+        clock.now += 1;
+        const fresh = await scoring.standings(POOL);
+
+        expect(lichess.gameQueries).toHaveLength(4);
+        expect(fresh.computedAt).toBe(STARTS_AT + 60 + 300);
+    });
+
+    it('caches each pool on its own', async () => {
+        const { scoring, reader, lichess } = running();
+        const second = reader.add(otherPool(addressOf(23), PoolState.RUNNING));
+        lichess.addGames('alice', []);
+        lichess.addGames('bob', []);
+
+        await scoring.standings(POOL);
+        await scoring.standings(second.address);
+        await scoring.standings(POOL);
+
+        expect(lichess.gameQueries).toHaveLength(2);
+        expect(reader.reads.filter((raw) => raw === second.address.toRawString())).toHaveLength(1);
+    });
+
+    it('remembers nothing about a pass that failed', async () => {
+        // A minute the endpoint was down must not become five minutes of an error being served
+        // from cache, and a table that could not be computed must not replace the last one.
+        const { scoring, reader, lichess } = running();
+        lichess.addGames('alice', []);
+        lichess.addGames('bob', []);
+        const read = reader.read.bind(reader);
+        let failNext = true;
+        reader.read = async (address) => {
+            if (failNext) {
+                failNext = false;
+                throw OracleError.upstream(ErrorCode.CHAIN_UNAVAILABLE, 'Could not read the pool');
+            }
+            return read(address);
+        };
+
+        await expect(scoring.standings(POOL)).rejects.toMatchObject({ code: ErrorCode.CHAIN_UNAVAILABLE });
+        const table = await scoring.standings(POOL);
+
+        expect(table.report.scores).toHaveLength(2);
+    });
+
+    it('refuses a pool whose tournament has not started', async () => {
+        const { scoring, lichess } = setup({ state: PoolState.REGISTRATION, now: STARTS_AT - 60 });
+
+        await expect(scoring.standings(POOL)).rejects.toMatchObject({ code: ErrorCode.NO_LIVE_STANDINGS });
+        expect(lichess.calls).toHaveLength(0);
+    });
+
+    it('refuses a pool that is over, because the contract holds its score', async () => {
+        for (const state of [PoolState.FINALIZED, PoolState.CANCELLED]) {
+            const { scoring, lichess } = setup({ state });
+
+            await expect(scoring.standings(POOL)).rejects.toMatchObject({
+                code: ErrorCode.NO_LIVE_STANDINGS,
+                status: 409,
+            });
+            expect(lichess.calls).toHaveLength(0);
+        }
+    });
+
+    it('answers for a pool that is waiting for its score and for one in quarantine', async () => {
+        for (const state of [PoolState.AWAITING_RESULTS, PoolState.QUARANTINE]) {
+            const { scoring, lichess } = setup({ state });
+            lichess.addGames('alice', []);
+            lichess.addGames('bob', []);
+
+            await expect(scoring.standings(POOL)).resolves.toMatchObject({ computedAt: NOW });
+        }
+    });
+
+    it('says nothing about a pool that reports to a different oracle', async () => {
+        // Its roster would be resolved from permits this oracle never signed, so the table
+        // would be a list of wallets with nothing next to them, offered as if it meant something.
+        const { scoring, lichess } = running({ oracleAddress: addressOf(99) });
+
+        await expect(scoring.standings(POOL)).rejects.toMatchObject({ code: ErrorCode.WRONG_ORACLE });
+        expect(lichess.calls).toHaveLength(0);
     });
 });
 

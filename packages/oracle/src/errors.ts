@@ -48,6 +48,12 @@ export const ErrorCode = {
     POOL_STILL_RUNNING: 'POOL_STILL_RUNNING',
     POOL_NOT_AWAITING_RESULTS: 'POOL_NOT_AWAITING_RESULTS',
     POOL_NOT_IN_QUARANTINE: 'POOL_NOT_IN_QUARANTINE',
+    /**
+     * There is no provisional table to show: the tournament has not begun, or it is over and
+     * the score the client should be reading is the one in the contract. One code for both
+     * because a client does the same thing either way — falls back on the chain.
+     */
+    NO_LIVE_STANDINGS: 'NO_LIVE_STANDINGS',
 
     // upstream
     LICHESS_UNAVAILABLE: 'LICHESS_UNAVAILABLE',

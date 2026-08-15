@@ -59,6 +59,15 @@ const schema = z.object({
      * not the size of the pool, picks that bound.
      */
     RESULTS_CHUNK_SIZE: z.coerce.number().int().min(1).max(255).default(25),
+    /**
+     * How long a provisional table is served from cache.
+     *
+     * The only thing standing between one open browser tab and the Lichess quota this service
+     * cannot replace: computing a table is a stream of games per participant, and the page
+     * showing it refreshes on a timer. Zero recomputes on every request, which is for the
+     * stand-in in `packages/mock-lichess` and nowhere else.
+     */
+    STANDINGS_TTL_SECONDS: z.coerce.number().int().min(0).default(300),
     /** How long a poke is given to be delivered before the pass gives up and retries later. */
     POKE_SETTLE_ATTEMPTS: z.coerce.number().int().min(0).default(10),
     POKE_SETTLE_INTERVAL_MS: z.coerce.number().int().min(100).default(1_500),
@@ -112,7 +121,12 @@ export type OracleConfig = {
     proof: { allowedDomains: string[]; maxAgeSeconds: number; clockSkewSeconds: number };
     anchor: { windowDays: number; weekDays: number };
     requestsPerMinute: number;
-    scoring: { chunkSize: number; settleAttempts: number; settleIntervalMs: number };
+    scoring: {
+        chunkSize: number;
+        settleAttempts: number;
+        settleIntervalMs: number;
+        standingsTtlSeconds: number;
+    };
     writer: {
         submitResultsValue: bigint;
         disqualifyValue: bigint;
@@ -171,6 +185,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OracleConfig {
             chunkSize: raw.RESULTS_CHUNK_SIZE,
             settleAttempts: raw.POKE_SETTLE_ATTEMPTS,
             settleIntervalMs: raw.POKE_SETTLE_INTERVAL_MS,
+            standingsTtlSeconds: raw.STANDINGS_TTL_SECONDS,
         },
         writer: {
             submitResultsValue: parseTon(raw.SUBMIT_RESULTS_VALUE, 'SUBMIT_RESULTS_VALUE'),

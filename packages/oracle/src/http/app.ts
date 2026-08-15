@@ -9,7 +9,7 @@ import type { PoolSnapshot } from '../chain/pool-reader';
 import { ErrorCode, OracleError } from '../errors';
 import type { LinkingService } from '../links/service';
 import type { PermitService } from '../permits/service';
-import type { ScoringReport, ScoringService } from '../scoring/service';
+import type { ScoringReport, ScoringService, Standings } from '../scoring/service';
 import { OAUTH_CALLBACK_PATH } from '../config';
 import { rateLimit } from './rate-limit';
 import type { Logger } from '../logger';
@@ -200,6 +200,21 @@ export function buildApp(deps: AppDeps): Express {
         });
     });
 
+    /**
+     * The provisional table, while the tournament is on and the money is still locked.
+     *
+     * Public, because the score is public by design and a pool nobody can watch is a pool
+     * nobody believes. Throttled like everything else that reaches Lichess, and cached inside
+     * the service — the pass behind one answer costs a stream of games per participant, so it
+     * is the cache and not this route that makes the endpoint affordable.
+     */
+    app.get('/pools/:poolAddress/standings', throttle, async (req, res) => {
+        const standings = await deps.scoring.standings(
+            parseAddress(String(req.params.poolAddress), 'poolAddress'),
+        );
+        res.json(standingsView(standings));
+    });
+
     /** The one endpoint that signs anything. */
     app.post('/permits', throttle, async (req, res) => {
         const body = parse(permitBody, req.body);
@@ -362,6 +377,50 @@ function adminOnly(token: string | undefined) {
             throw new OracleError(ErrorCode.FORBIDDEN, 403, 'This endpoint needs the oracle admin token');
         }
         next();
+    };
+}
+
+/**
+ * The public shape of a live table.
+ *
+ * Deliberately narrower than `reportView`: per-game rejection reasons stay on the admin
+ * endpoint. They are a description of somebody's games — which of them were rated, against
+ * whom, inside the window — and a table anybody may read is not the place for it. What is left
+ * is what a player needs in order to check the number next to their own name: how many games
+ * were counted out of how many were looked at.
+ */
+function standingsView(standings: Standings) {
+    const { report } = standings;
+    return {
+        pool: poolView(report.pool),
+        /**
+         * Never anything but true, and sent anyway. This endpoint only answers for a pool that
+         * has not been scored on the chain yet, so a client that forgets to check the phase
+         * still cannot mistake this for a final table — and the day a final one is served from
+         * here, the field is already in the shape the client reads.
+         */
+        provisional: true,
+        computedAt: standings.computedAt,
+        totalPoints: report.totalPoints,
+        standings: [
+            ...report.scores.map((score) => ({
+                address: score.seat.address.toString(),
+                username: score.seat.username,
+                points: score.card.points,
+                countedGames: score.card.counted.length,
+                gamesSeen: score.card.seen,
+            })),
+            // Seats whose account the oracle cannot name are rows too. They are in the pool,
+            // they will be reported with a zero, and leaving them out would show a table with
+            // fewer players than the pool says it has.
+            ...report.unresolved.map((seat) => ({
+                address: seat.address.toString(),
+                username: null,
+                points: 0,
+                countedGames: 0,
+                gamesSeen: 0,
+            })),
+        ].sort((left, right) => right.points - left.points || left.address.localeCompare(right.address)),
     };
 }
 

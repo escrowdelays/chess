@@ -40,6 +40,18 @@ export type SweepOutcome = {
     disqualified: { address: Address; username: string }[];
 };
 
+/**
+ * A table computed while the money is still locked, and the moment it was computed.
+ *
+ * The timestamp is not decoration: everything here is provisional — a game played a minute
+ * later changes it, and the score that pays anybody out is the one in the contract — so a
+ * client that shows the table has to be able to say how old it is.
+ */
+export type Standings = {
+    report: ScoringReport;
+    computedAt: number;
+};
+
 export type ScoringConfig = {
     /**
      * Participants per `SubmitResults`. The contract walks the dictionary it is handed, so
@@ -50,7 +62,18 @@ export type ScoringConfig = {
     /** How long to give a poke to be processed before treating this pass as a lost cause. */
     settleAttempts: number;
     settleIntervalMs: number;
+    /** Seconds a provisional table is reused before it is computed again. See `standings`. */
+    standingsTtlSeconds: number;
 };
+
+/**
+ * The phases in which a provisional table means something.
+ *
+ * Before `RUNNING` there are no games to count. After `QUARANTINE` the contract holds the
+ * score that decides the payouts, and a second opinion computed here could only disagree with
+ * it — which is exactly what a table on a finished pool would be read as.
+ */
+const LIVE_PHASES = new Set<number>([PoolState.RUNNING, PoolState.AWAITING_RESULTS, PoolState.QUARANTINE]);
 
 /**
  * The second half of the oracle's job: after `endsAt`, say what everybody scored.
@@ -59,9 +82,18 @@ export type ScoringConfig = {
  * roster comes from the pool's own registry, and the games come from Lichess; this class only
  * puts them in the right order and gets the answer onto the chain before `oracleDeadline`
  * unwinds the pool and hands everyone their buy-in back.
+ *
+ * The same pass also answers `standings` while the tournament is still on, because the rules
+ * never needed the window to be closed — only the report does.
  */
 export class ScoringService {
     private readonly roster: RosterResolver;
+
+    /** The last table computed for a pool, until `standingsTtlSeconds` runs out on it. */
+    private readonly standingsCache = new Map<string, Standings>();
+
+    /** Passes currently under way, so that callers arriving mid-pass join it instead. */
+    private readonly standingsRuns = new Map<string, Promise<Standings>>();
 
     constructor(
         private readonly deps: {
@@ -82,6 +114,45 @@ export class ScoringService {
     /** Reads and scores a pool without sending anything. */
     async score(poolAddress: Address): Promise<ScoringReport> {
         return this.scoreSnapshot(await this.ourPool(poolAddress));
+    }
+
+    /**
+     * The same score, computed during the tournament and cached, for anybody to read.
+     *
+     * The cache is the whole reason this method exists rather than the endpoint calling
+     * `score`. One pass costs a stream of games per participant, and a page that shows a live
+     * table is refreshed — by a timer, by a second tab, by twenty people in a chat at once.
+     * Uncached, a single open browser turns into that many streams per participant per minute
+     * against a site that bans by IP, and the ban lands on the oracle that still owes this
+     * pool a report.
+     *
+     * So every reader inside the TTL gets the same table, and readers who arrive while a pass
+     * is running wait for that pass instead of starting another. What they lose is freshness,
+     * which is why the timestamp is part of the answer.
+     */
+    async standings(poolAddress: Address): Promise<Standings> {
+        const key = poolAddress.toRawString();
+
+        const cached = this.standingsCache.get(key);
+        if (cached && this.deps.now() - cached.computedAt < this.config.standingsTtlSeconds) {
+            return cached;
+        }
+        const running = this.standingsRuns.get(key);
+        if (running) {
+            return running;
+        }
+        this.forgetStaleStandings();
+
+        // Nothing is cached on failure: a pool that could not be read is a pool that will be
+        // asked about again, and the last good table would otherwise be replaced by an error.
+        const run = this.computeStandings(poolAddress)
+            .then((standings) => {
+                this.standingsCache.set(key, standings);
+                return standings;
+            })
+            .finally(() => void this.standingsRuns.delete(key));
+        this.standingsRuns.set(key, run);
+        return run;
     }
 
     /**
@@ -230,6 +301,41 @@ export class ScoringService {
         return { checked: candidates.length, disqualified };
     }
 
+    /**
+     * The pass behind `standings`, with the phase check that decides whether it runs at all.
+     *
+     * `computedAt` is taken before the pass rather than after: scoring a large pool takes as
+     * long as it takes, and a TTL counted from the end would keep the table alive for the TTL
+     * *plus* however long it was computed for.
+     */
+    private async computeStandings(poolAddress: Address): Promise<Standings> {
+        const computedAt = this.deps.now();
+        const pool = await this.ourPool(poolAddress);
+
+        if (!LIVE_PHASES.has(pool.state)) {
+            throw OracleError.rejected(ErrorCode.NO_LIVE_STANDINGS, noLiveTableBecause(pool.state), {
+                state: pool.state,
+            });
+        }
+
+        return { report: await this.scoreSnapshot(pool), computedAt };
+    }
+
+    /**
+     * Kept from growing for the lifetime of the process: an entry is a whole report — a roster,
+     * the games that counted for each seat — and it is written for every pool anybody looks at,
+     * including the ones that finished months ago. Done on a miss rather than on a timer, which
+     * is the moment the map is being written to anyway.
+     */
+    private forgetStaleStandings(): void {
+        const now = this.deps.now();
+        for (const [key, standings] of this.standingsCache) {
+            if (now - standings.computedAt >= this.config.standingsTtlSeconds) {
+                this.standingsCache.delete(key);
+            }
+        }
+    }
+
     private async scoreSnapshot(pool: PoolSnapshot): Promise<ScoringReport> {
         const roster = await this.roster.resolve(pool);
         const filter = gameFilterOf(pool, roster);
@@ -319,6 +425,20 @@ export class ScoringService {
         }
         return pool;
     }
+}
+
+/**
+ * One code, but not one sentence: what a client should do about it differs, and the difference
+ * is the only thing the reader of the message wants to know.
+ */
+function noLiveTableBecause(state: number): string {
+    if (state === PoolState.REGISTRATION) {
+        return 'This pool has not started yet, so nobody has played anything to count';
+    }
+    if (state === PoolState.FINALIZED || state === PoolState.CANCELLED) {
+        return 'This pool is over; the score that decides the payouts is the one in the contract';
+    }
+    return `A pool in state ${state} has no provisional table`;
 }
 
 export function gameFilterOf(pool: PoolSnapshot, roster: Roster): GameFilter {
