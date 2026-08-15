@@ -13,6 +13,7 @@ import { buildApp } from './http/app';
 import { createLogger, type Logger } from './logger';
 import { FileSeatLedger } from './permits/ledger';
 import { PermitService } from './permits/service';
+import { PoolDirectory } from './pools/directory';
 import { ScoringService } from './scoring/service';
 import { PoolWatcher } from './scoring/watcher';
 
@@ -80,6 +81,12 @@ export async function assembleApp(
         config.scoring,
     );
 
+    const pools = new PoolDirectory(
+        { reader, ledger, now: nowSeconds, logger },
+        // The same `WATCH_POOLS` the watcher gets: a pool worth scoring is a pool worth listing.
+        { ttlSeconds: config.poolList.ttlSeconds, extraPools: config.watcher.pools },
+    );
+
     const watcher = new PoolWatcher(
         { reader, scoring, ledger, now: nowSeconds, logger },
         {
@@ -96,6 +103,7 @@ export async function assembleApp(
         linking,
         permits,
         scoring,
+        pools,
         oraclePublicKey: oracleKeys.publicKey,
         oracleWalletAddress: writer.address,
         tonProofDomains: config.proof.allowedDomains,

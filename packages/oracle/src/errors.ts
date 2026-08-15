@@ -94,3 +94,18 @@ export class OracleError extends Error {
         return { error: this.code, message: this.message, ...(this.details ? { details: this.details } : {}) };
     }
 }
+
+/**
+ * What went wrong, as log fields, in enough detail to act on.
+ *
+ * `String(error)` keeps the class and the message and drops `details`, which is where an
+ * `OracleError` carries the cause it wrapped. Without this a read that failed and a send whose
+ * confirmation never arrived reach the log as the same line — and one of them means a message
+ * may already be on its way, so they call for opposite responses.
+ */
+export function reasonOf(error: unknown): Record<string, unknown> {
+    if (error instanceof OracleError) {
+        return { error: error.code, message: error.message, ...error.details };
+    }
+    return { error: String(error) };
+}

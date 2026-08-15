@@ -1,10 +1,11 @@
 import { Address } from '@ton/core';
 
 import { PoolState } from '../chain/contract-wrappers';
-import { OracleError } from '../errors';
+import { reasonOf } from '../errors';
 import type { PoolReader } from '../chain/pool-reader';
 import type { Logger } from '../logger';
 import type { SeatLedger } from '../permits/ledger';
+import { isSettled, knownPools } from '../pools/directory';
 import type { ScoringService } from './service';
 
 export type WatcherConfig = {
@@ -114,26 +115,24 @@ export class PoolWatcher {
     }
 
     private async pools(): Promise<Address[]> {
-        const known = (await this.deps.ledger.pools()).map((raw) => Address.parseRaw(raw));
-        const seen = new Set<string>();
-        return [...known, ...this.config.extraPools].filter((address) => {
-            const key = address.toRawString();
-            if (seen.has(key) || this.settled.has(key)) {
-                return false;
-            }
-            seen.add(key);
-            return true;
-        });
+        const known = await knownPools({ ledger: this.deps.ledger, extraPools: this.config.extraPools });
+        return known.filter((address) => !this.settled.has(address.toRawString()));
     }
 
+    /**
+     * The roster is deliberately not read here: every decision below is made from the phase and
+     * the clock, and each of the three actions re-reads the pool in full anyway. Fetching a
+     * dictionary of up to 255 participants once a minute per pool, to then look only at how many
+     * there are, spends the endpoint the live pool next door depends on.
+     */
     private async visit(address: Address): Promise<void> {
         try {
-            const pool = await this.deps.reader.read(address);
+            const pool = await this.deps.reader.summary(address);
             const now = this.deps.now();
 
             // Checked first because it is the answer for most of the list most of the time: a
             // pool spends minutes being interesting and the rest of its existence finished.
-            if (pool.state === PoolState.FINALIZED || pool.state === PoolState.CANCELLED) {
+            if (isSettled(pool.state)) {
                 this.settled.add(address.toRawString());
                 this.deps.logger.info('pool watcher is done with a pool', {
                     pool: address.toString(),
@@ -198,19 +197,4 @@ export class PoolWatcher {
             });
         }
     }
-}
-
-/**
- * What went wrong, in enough detail to act on.
- *
- * `String(error)` keeps the class and the message and drops `details`, which is where an
- * OracleError carries the cause it wrapped. Without it a read that failed and a send whose
- * confirmation never arrived reach the log as the same line — and one of them means a message
- * may already be on its way, so they call for opposite responses.
- */
-function reasonOf(error: unknown): Record<string, unknown> {
-    if (error instanceof OracleError) {
-        return { error: error.code, message: error.message, ...error.details };
-    }
-    return { error: String(error) };
 }

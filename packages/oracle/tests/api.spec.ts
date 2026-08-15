@@ -1,3 +1,4 @@
+import { Address } from '@ton/core';
 import { keyPairFromSeed } from '@ton/crypto';
 import request from 'supertest';
 
@@ -9,6 +10,7 @@ import { MemoryLinkStore } from '../src/links/store';
 import { silentLogger } from '../src/logger';
 import { MemorySeatLedger } from '../src/permits/ledger';
 import { PermitService } from '../src/permits/service';
+import { PoolDirectory } from '../src/pools/directory';
 import { DAY_SECONDS } from '../src/rating/anchor';
 import { ScoringService } from '../src/scoring/service';
 import { poolGame } from './helpers/games';
@@ -41,6 +43,9 @@ function setup(
         /** The tournament window. The default is a pool whose registration is still open. */
         startsAt?: number;
         endsAt?: number;
+        /** Pools the list should know about beyond the ones a permit was signed for. */
+        watchPools?: Address[];
+        poolListTtlSeconds?: number;
     } = {},
 ) {
     const lichess = new StubLichessClient();
@@ -96,10 +101,18 @@ function setup(
         { chunkSize: 25, settleAttempts: 3, settleIntervalMs: 1_000, standingsTtlSeconds: 300 },
     );
 
+    // The list is driven off the seat ledger, so a pool appears in it once somebody is cleared
+    // for it; `WATCH_POOLS` is how a test puts one there without issuing a permit.
+    const pools = new PoolDirectory(
+        { reader, ledger, now, logger: silentLogger },
+        { ttlSeconds: options.poolListTtlSeconds ?? 60, extraPools: options.watchPools ?? [] },
+    );
+
     const app = buildApp({
         linking,
         permits,
         scoring,
+        pools,
         oraclePublicKey: oracleKeys.publicKey,
         oracleWalletAddress: writer.address,
         tonProofDomains: PROOF_RULES.allowedDomains,
@@ -110,7 +123,7 @@ function setup(
         adminToken: options.adminToken,
     });
 
-    return { app, lichess, linking, store, ledger, writer };
+    return { app, lichess, linking, store, ledger, reader, writer };
 }
 
 /**
@@ -179,6 +192,69 @@ describe('the scoring endpoints', () => {
 
         expect(response.body).toMatchObject({ totalPoints: 0, scores: [], unresolved: [] });
         expect(writer.chunks).toHaveLength(0);
+    });
+});
+
+describe('GET /pools', () => {
+    it('lists what the oracle knows about, with the two flags a client branches on', async () => {
+        const { app } = setup({ watchPools: [POOL] });
+
+        const response = await request(app).get('/pools').expect(200);
+
+        expect(response.body).toMatchObject({ computedAt: NOW, unreachable: [] });
+        expect(response.body.pools).toEqual([
+            expect.objectContaining({
+                address: POOL.toString(),
+                state: 'registration',
+                participantCount: 0,
+                maxParticipants: 4,
+                pot: '0',
+                buyIn: '100000000',
+                registrationDeadline: NOW + 3600,
+                startsAt: NOW + 3600,
+                endsAt: NOW + 10800,
+                settled: false,
+                open: true,
+            }),
+        ]);
+    });
+
+    it('keeps a finished pool in the list, marked, and out of the open one', async () => {
+        const { app } = setup({ watchPools: [POOL], state: PoolState.FINALIZED });
+
+        const all = await request(app).get('/pools').expect(200);
+        const open = await request(app).get('/pools').query({ open: '1' }).expect(200);
+
+        expect(all.body.pools).toHaveLength(1);
+        expect(all.body.pools[0]).toMatchObject({ state: 'finalized', settled: true, open: false });
+        expect(open.body.pools).toEqual([]);
+    });
+
+    it('refuses a filter it does not understand instead of ignoring it', async () => {
+        // Answering the whole list to `?open=maybe` would look like an answer to the question.
+        const { app } = setup({ watchPools: [POOL] });
+
+        const response = await request(app).get('/pools').query({ open: 'maybe' }).expect(400);
+
+        expect(response.body.error).toBe(ErrorCode.BAD_REQUEST);
+    });
+
+    it('answers an empty list, not an error, for an oracle nobody has used yet', async () => {
+        const { app } = setup();
+
+        const response = await request(app).get('/pools').expect(200);
+
+        expect(response.body.pools).toEqual([]);
+    });
+
+    it('reads the chain once for the whole TTL, however many times it is asked', async () => {
+        const { app, reader } = setup({ watchPools: [POOL] });
+
+        for (let attempt = 0; attempt < 4; attempt++) {
+            await request(app).get('/pools').expect(200);
+        }
+
+        expect(reader.reads).toHaveLength(1);
     });
 });
 

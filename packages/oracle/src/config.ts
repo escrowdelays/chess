@@ -78,6 +78,16 @@ const schema = z.object({
     CHAIN_CONFIRM_ATTEMPTS: z.coerce.number().int().min(1).default(20),
     CHAIN_CONFIRM_INTERVAL_MS: z.coerce.number().int().min(100).default(1_500),
 
+    /**
+     * How long the public list of pools is served from cache.
+     *
+     * A refresh is a chain read per known pool, so this is what keeps the list from costing one
+     * per reader. Matched to the watcher's minute on purpose: the list cannot be fresher than
+     * the oracle's own view of the world, and one read per pool per minute is a budget already
+     * spent. Seats and the pot on a single pool's page come from the chain, not from here.
+     */
+    POOL_LIST_TTL_SECONDS: z.coerce.number().int().min(0).default(60),
+
     /** Set to 0 to never report on a timer and drive the oracle over HTTP instead. */
     WATCH_INTERVAL_MS: z.coerce.number().int().min(0).default(60_000),
     /** Comma-separated pools to watch beyond the ones this oracle issued permits for. */
@@ -135,6 +145,7 @@ export type OracleConfig = {
         confirmIntervalMs: number;
     };
     watcher: { intervalMs: number; pools: Address[]; finalizeGraceSeconds: number };
+    poolList: { ttlSeconds: number };
     adminToken?: string;
 };
 
@@ -199,6 +210,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OracleConfig {
             pools: parsePools(raw.WATCH_POOLS),
             finalizeGraceSeconds: raw.FINALIZE_GRACE_SECONDS,
         },
+        poolList: { ttlSeconds: raw.POOL_LIST_TTL_SECONDS },
         adminToken: raw.ADMIN_TOKEN,
     };
 }

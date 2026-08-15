@@ -5,10 +5,11 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import { z } from 'zod';
 
 import { PoolState } from '../chain/contract-wrappers';
-import type { PoolSnapshot } from '../chain/pool-reader';
+import type { PoolSummary } from '../chain/pool-reader';
 import { ErrorCode, OracleError } from '../errors';
 import type { LinkingService } from '../links/service';
 import type { PermitService } from '../permits/service';
+import type { PoolDirectory, PoolListing } from '../pools/directory';
 import type { ScoringReport, ScoringService, Standings } from '../scoring/service';
 import { OAUTH_CALLBACK_PATH } from '../config';
 import { rateLimit } from './rate-limit';
@@ -18,6 +19,7 @@ export type AppDeps = {
     linking: LinkingService;
     permits: PermitService;
     scoring: ScoringService;
+    pools: PoolDirectory;
     oraclePublicKey: Buffer;
     /** The address pools must name as their oracle for anything this service sends to land. */
     oracleWalletAddress: Address;
@@ -66,6 +68,14 @@ const permitBody = z.object({
     poolAddress: z.string().min(1),
 });
 
+/**
+ * Spelled out rather than coerced with `Boolean`: `?open=maybe` is a caller who believes they
+ * are filtering, and answering the unfiltered list to that is worse than refusing it.
+ */
+const poolsQuery = z.object({
+    open: z.enum(['0', '1', 'true', 'false']).optional(),
+});
+
 const callbackQuery = z.object({
     code: z.string().min(1).optional(),
     state: z.string().min(1).optional(),
@@ -105,6 +115,20 @@ export function buildApp(deps: AppDeps): Express {
              */
             tonProofDomains: deps.tonProofDomains,
         });
+    });
+
+    /**
+     * Every pool this oracle knows about: the ones it signed a permit for, plus `WATCH_POOLS`.
+     *
+     * Public, and nothing here is a disclosure — a pool's address, phase and pot are on the
+     * chain, and the list only saves a reader from having to be told each address. Served from
+     * a cache the service refreshes on a clock, because a chain read per reader is what this
+     * endpoint would otherwise cost.
+     */
+    app.get('/pools', throttle, async (req, res) => {
+        const query = parse(poolsQuery, req.query);
+        const listing = await deps.pools.list({ openOnly: query.open === '1' || query.open === 'true' });
+        res.json(listingView(listing));
     });
 
     /**
@@ -344,13 +368,15 @@ function parseAddress(value: string, field: string): Address {
 
 const stateNames = Object.fromEntries(Object.entries(PoolState).map(([name, code]) => [code, name.toLowerCase()]));
 
-function poolView(pool: PoolSnapshot) {
+function poolView(pool: PoolSummary) {
     return {
         address: pool.address.toString(),
         state: stateNames[pool.state] ?? String(pool.state),
         participantCount: pool.participantCount,
         maxParticipants: pool.config.maxParticipants,
         minParticipants: pool.config.minParticipants,
+        // Jetton units, as a string: a pot does not fit in a JSON number.
+        pot: pool.pot.toString(),
         buyIn: pool.config.buyIn.toString(),
         jettonMasterAddress: pool.config.jettonMasterAddress.toString(),
         registrationDeadline: pool.config.registrationDeadline,
@@ -377,6 +403,26 @@ function adminOnly(token: string | undefined) {
             throw new OracleError(ErrorCode.FORBIDDEN, 403, 'This endpoint needs the oracle admin token');
         }
         next();
+    };
+}
+
+/**
+ * The list, with the two derived flags next to each pool.
+ *
+ * `settled` travels with the row rather than removing it: a finished tournament is a community's
+ * history, and a list that hides it shows pools that vanish the moment they end. `open` is the
+ * same question `?open=1` filters on, answered for every row so that a client can show both
+ * lists without asking twice.
+ */
+function listingView(listing: PoolListing) {
+    return {
+        computedAt: listing.computedAt,
+        pools: listing.pools.map((entry) => ({
+            ...poolView(entry.pool),
+            settled: entry.settled,
+            open: entry.open,
+        })),
+        unreachable: listing.unreachable.map((address) => address.toString()),
     };
 }
 

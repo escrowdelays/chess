@@ -38,6 +38,8 @@ const CAROL = addressOf(3);
 
 type SetupOptions = {
     state?: number;
+    /** Defaults to an hour ago, which is the state most of these tests want: play is over. */
+    endsAt?: number;
     quarantineUntil?: number;
     participants?: ParticipantInput[];
     links?: { address: Address; lichessId: string }[];
@@ -68,7 +70,7 @@ function setup(options: SetupOptions = {}) {
                 oraclePublicKey: 1n,
                 registrationDeadline: STARTS_AT - 1,
                 startsAt: STARTS_AT,
-                endsAt: ENDS_AT,
+                endsAt: options.endsAt ?? ENDS_AT,
                 oracleDeadline: 24 * 3_600,
                 maxParticipants: 200,
                 gameRules: {
@@ -623,6 +625,30 @@ describe('the watcher', () => {
         expect(writer.chunks).toHaveLength(1);
     });
 
+    it('decides from the phase and the clock, without downloading the roster', async () => {
+        // A pass that pulls a dictionary of up to 255 participants per pool, once a minute, to
+        // then look only at how many there are — and the three actions it may take each re-read
+        // the pool in full anyway. The saving is on the endpoint the live pools share.
+        const { scoring, reader, ledger } = setup({ state: PoolState.RUNNING, endsAt: NOW + 3_600 });
+        await ledger.record({
+            poolAddress: POOL.toRawString(),
+            tonAddress: ALICE.toRawString(),
+            lichessId: 'alice',
+            username: 'alice',
+            issuedAt: STARTS_AT,
+        });
+
+        const watcher = new PoolWatcher(
+            { reader, scoring, ledger, now: () => NOW, logger: silentLogger },
+            watching(),
+        );
+
+        await watcher.pass();
+
+        expect(reader.reads).toEqual([POOL.toRawString()]);
+        expect(reader.rosterReads).toEqual([]);
+    });
+
     it('wakes a pool that slept through its own start', async () => {
         // Nobody is paid to poke a pool, so a pool with no traffic can sit in Registration
         // long after the tournament it was for should have finished.
@@ -933,15 +959,14 @@ describe('the watcher', () => {
             issuedAt: STARTS_AT,
         });
         let attempts = 0;
+        const unreachable = async () => {
+            attempts += 1;
+            throw OracleError.upstream(ErrorCode.CHAIN_UNAVAILABLE, 'Could not read the pool');
+        };
 
         const watcher = new PoolWatcher(
             {
-                reader: {
-                    read: async () => {
-                        attempts += 1;
-                        throw OracleError.upstream(ErrorCode.CHAIN_UNAVAILABLE, 'Could not read the pool');
-                    },
-                },
+                reader: { read: unreachable, summary: unreachable },
                 scoring,
                 ledger,
                 now: () => NOW,
@@ -986,16 +1011,15 @@ describe('the watcher', () => {
             issuedAt: STARTS_AT,
         });
         const warnings: { message: string; fields?: Record<string, unknown> }[] = [];
+        const unreachable = async () => {
+            throw OracleError.upstream(ErrorCode.CHAIN_UNAVAILABLE, 'Could not read the pool', {
+                cause: 'Error: socket hang up',
+            });
+        };
 
         const watcher = new PoolWatcher(
             {
-                reader: {
-                    read: async () => {
-                        throw OracleError.upstream(ErrorCode.CHAIN_UNAVAILABLE, 'Could not read the pool', {
-                            cause: 'Error: socket hang up',
-                        });
-                    },
-                },
+                reader: { read: unreachable, summary: unreachable },
                 scoring,
                 ledger,
                 now: () => NOW,

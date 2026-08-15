@@ -5,10 +5,22 @@ import { ErrorCode, OracleError } from '../errors';
 import { ChallengePool, ParticipantEntry, PoolState } from './contract-wrappers';
 import { parsePoolConfig, PoolConfigView } from './pool-config';
 
-export type PoolSnapshot = {
+/**
+ * Everything a pool's own storage says about itself, without its roster.
+ *
+ * Split out from `PoolSnapshot` because the roster is the expensive half and most callers do
+ * not want it: the watcher decides what to do from the phase and the clock, and a list of
+ * pools shows how many participants there are rather than who they are. Reading a dictionary
+ * of up to 255 entries once a minute per pool, to look at a number that arrives with the
+ * phase anyway, is the kind of traffic that gets the endpoint everything else depends on
+ * throttled.
+ */
+export type PoolSummary = {
     address: Address;
     state: number;
     participantCount: number;
+    /** Buy-ins held right now, in jetton units. Sponsorship included; payouts subtracted. */
+    pot: bigint;
     /**
      * When the money unlocks; zero until the score closes. Taken from the pool rather than
      * derived from `quarantinePeriod`, because the clock starts when the final chunk lands and
@@ -16,11 +28,16 @@ export type PoolSnapshot = {
      */
     quarantineUntil: number;
     config: PoolConfigView;
+};
+
+export type PoolSnapshot = PoolSummary & {
     participants: Dictionary<Address, ParticipantEntry>;
 };
 
 export interface PoolReader {
     read(address: Address): Promise<PoolSnapshot>;
+    /** The same read without the roster; see `PoolSummary` for why that is worth a method. */
+    summary(address: Address): Promise<PoolSummary>;
 }
 
 /**
@@ -37,6 +54,18 @@ export class TonPoolReader implements PoolReader {
     constructor(private readonly client: TonClient) {}
 
     async read(address: Address): Promise<PoolSnapshot> {
+        const summary = await this.summary(address);
+        const pool = this.client.open(ChallengePool.createFromAddress(address));
+
+        const participants =
+            summary.participantCount > 0
+                ? await this.call(address, () => pool.getParticipants())
+                : Dictionary.empty<Address, ParticipantEntry>();
+
+        return { ...summary, participants };
+    }
+
+    async summary(address: Address): Promise<PoolSummary> {
         const pool = this.client.open(ChallengePool.createFromAddress(address));
 
         const state = await this.call(address, () => pool.getPoolState());
@@ -55,18 +84,13 @@ export class TonPoolReader implements PoolReader {
             this.configCache.set(key, config);
         }
 
-        const participants =
-            state.participantCount > 0
-                ? await this.call(address, () => pool.getParticipants())
-                : Dictionary.empty<Address, ParticipantEntry>();
-
         return {
             address,
             state: state.state,
             participantCount: state.participantCount,
+            pot: state.pot,
             quarantineUntil: state.quarantineUntil,
             config,
-            participants,
         };
     }
 

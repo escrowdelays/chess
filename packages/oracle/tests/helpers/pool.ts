@@ -10,7 +10,7 @@ import {
     type ParticipantEntry,
 } from '../../src/chain/contract-wrappers';
 import { parsePoolConfig } from '../../src/chain/pool-config';
-import type { PoolReader, PoolSnapshot } from '../../src/chain/pool-reader';
+import type { PoolReader, PoolSnapshot, PoolSummary } from '../../src/chain/pool-reader';
 import type { PoolWriter, ScoreChunk } from '../../src/chain/pool-writer';
 import { ErrorCode, OracleError } from '../../src/errors';
 import { lichessIdHash } from '../../src/permits/lichess-id';
@@ -108,14 +108,18 @@ export function poolSnapshot(input: {
     state?: number;
     /** Left at zero it reads as a quarantine already over, which is how most tests want it. */
     quarantineUntil?: number;
+    /** Defaults to what the roster paid in, which is what the pot is until a payout. */
+    pot?: bigint;
     config: PoolConfigInput;
     participants?: ParticipantInput[];
 }): PoolSnapshot {
     const participants = participantsOf(input.participants ?? []);
+    const buyIn = input.config.buyIn ?? 100_000_000n;
     return {
         address: input.address ?? addressOf(7),
         state: input.state ?? PoolState.REGISTRATION,
         participantCount: participants.size,
+        pot: input.pot ?? buyIn * BigInt(participants.size),
         quarantineUntil: input.quarantineUntil ?? 0,
         // Round-tripped through the parser on purpose: every test that touches a pool also
         // checks that the layout this service reads is the one it expects.
@@ -126,7 +130,15 @@ export function poolSnapshot(input: {
 
 export class StubPoolReader implements PoolReader {
     private pools = new Map<string, PoolSnapshot>();
+
+    /**
+     * Every read, with or without the roster. This is the count for "was the pool visited
+     * again", which is what most callers here are asking.
+     */
     readonly reads: string[] = [];
+
+    /** Only the reads that pulled the participant dictionary — the expensive half. */
+    readonly rosterReads: string[] = [];
 
     add(snapshot: PoolSnapshot): PoolSnapshot {
         this.pools.set(snapshot.address.toRawString(), snapshot);
@@ -134,6 +146,17 @@ export class StubPoolReader implements PoolReader {
     }
 
     async read(address: Address): Promise<PoolSnapshot> {
+        const snapshot = await this.summarised(address);
+        this.rosterReads.push(address.toRawString());
+        return snapshot;
+    }
+
+    async summary(address: Address): Promise<PoolSummary> {
+        const { participants, ...summary } = await this.summarised(address);
+        return summary;
+    }
+
+    private async summarised(address: Address): Promise<PoolSnapshot> {
         this.reads.push(address.toRawString());
         const snapshot = this.pools.get(address.toRawString());
         if (!snapshot) {
