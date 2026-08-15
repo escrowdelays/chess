@@ -1,0 +1,67 @@
+# Publishes the built app to the repository that serves https://chesscrow.github.io.
+#
+# The site lives in another repository, so "update the site" is otherwise a manual copy of a dist
+# folder — an operation that is forgotten exactly once, and then the address shows an old build
+# while everybody debugs the new one. This does it on every change to the app.
+#
+# Before it can run, two things have to exist outside this file:
+#
+#   1. this repository has to have a GitHub remote at all;
+#   2. a secret named PAGES_DEPLOY_TOKEN with write access to chesscrow/chesscrow.github.io —
+#      a fine-grained token limited to that one repository, or a deploy key if you would rather
+#      swap the push URL for SSH.
+#
+# Until then the workflow is inert, which is fine: nothing else depends on it.
+
+name: Publish the site
+
+on:
+    push:
+        branches: [master]
+        paths:
+            - 'packages/web/**'
+            - 'package-lock.json'
+            - '.github/workflows/publish-site.yml'
+    workflow_dispatch:
+
+concurrency:
+    group: publish-site
+    cancel-in-progress: true
+
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 20
+                  cache: npm
+
+            # The repository is one npm workspace, so the install has to happen at the root.
+            - run: npm ci
+
+            - run: npm run build --workspace @chesscrow/web
+
+            - name: Push the build to the site repository
+              env:
+                  TOKEN: ${{ secrets.PAGES_DEPLOY_TOKEN }}
+              run: |
+                  set -eu
+                  test -n "$TOKEN" || { echo "PAGES_DEPLOY_TOKEN is not set"; exit 1; }
+                  cd packages/web/dist
+                  # Pages runs Jekyll unless told otherwise, and Jekyll hides paths that begin with
+                  # an underscore. Nothing here starts with one today; the file costs nothing and
+                  # removes a class of failure where one asset silently 404s.
+                  touch .nojekyll
+                  git init -q -b main
+                  git config user.name "chesscrow-publisher"
+                  git config user.email "publisher@chesscrow.local"
+                  git add -A
+                  git commit -qm "Site from ${GITHUB_SHA}"
+                  # A force push, and deliberately: the site is generated, so its repository holds
+                  # no history worth keeping, and replacing the tree wholesale is what removes
+                  # leftovers — the placeholder page and its logo.png among them. Anything that has
+                  # to survive a deploy belongs in packages/web/public, not in that repository.
+                  git push -q --force "https://x-access-token:${TOKEN}@github.com/chesscrow/chesscrow.github.io.git" HEAD:main

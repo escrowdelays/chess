@@ -10,7 +10,8 @@
         "build": "tsc --noEmit && vite build",
         "preview": "vite preview",
         "typecheck": "tsc --noEmit",
-        "test": "jest --verbose"
+        "test": "jest --verbose",
+        "icon": "node scripts/rasterize-icon.mjs"
     },
     "dependencies": {
         "@ton/core": "^0.63.1",
