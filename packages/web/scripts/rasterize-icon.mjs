@@ -1,9 +1,9 @@
 /**
- * Renders `public/icon.svg` into `public/icon-180.png`.
+ * Renders `public/icon.svg` into `public/icon-<size>.png`.
  *
  * A wallet has to be handed a PNG — the TON Connect manifest spec forbids SVG and asks for a
- * 180×180 square — so one of the two files is generated, and this is how, rather than by hand in
- * an editor nobody has. It exists because the obvious tools were not available or not correct:
+ * square around 200px — so one of the two files is generated, and this is how, rather than by hand
+ * in an editor nobody has. It exists because the obvious tools were not available or not correct:
  * ImageMagick and rsvg are not installed, and both browsers on this machine rasterised the SVG
  * with the lower half of the drawing missing.
  *
@@ -11,7 +11,12 @@
  * fills. That is the point: the icon is read at 40px in a wallet list, so it is made of shapes
  * that survive there, and a renderer for those fits in one file with no dependencies.
  *
- *   node scripts/rasterize-icon.mjs
+ * The output is opaque on purpose. An icon with an alpha channel is shown by wallets over
+ * whatever background they have, and a transparent PNG flattened by an image editor arrives with
+ * the editor's grey chequerboard baked into its pixels — which is what the placeholder logo in the
+ * site repository turned out to be.
+ *
+ *   node scripts/rasterize-icon.mjs [size]
  */
 
 import { deflateSync } from 'node:zlib';
@@ -19,7 +24,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-const SIZE = 180;
+const SIZE = Number(process.argv[2] ?? 200);
+if (!Number.isInteger(SIZE) || SIZE < 16) throw new Error(`Not a usable icon size: ${process.argv[2]}`);
 /** Sub-samples per axis. Sixteen samples a pixel is enough for one circle and one diagonal. */
 const SAMPLES = 4;
 
@@ -31,7 +37,7 @@ const crcTable = Array.from({ length: 256 }, (_, n) => {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = join(here, '..', 'public', 'icon.svg');
-const target = join(here, '..', 'public', 'icon-180.png');
+const target = join(here, '..', 'public', `icon-${SIZE}.png`);
 
 const svg = readFileSync(source, 'utf8');
 
