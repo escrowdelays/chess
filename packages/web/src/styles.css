@@ -1,26 +1,150 @@
 /*
  * One stylesheet, no framework. The brief for the interface is that the state of a pool has to
  * be readable at a glance — a demo has to make it obvious that the money is locked by the
- * quarantine and that disqualifying a cheater raised everyone else's share — so the colour is
- * spent on state and on numbers, and nothing else competes for it.
+ * quarantine and that disqualifying a cheater raised everyone else's share.
+ *
+ * The theme is the dark one from escrowdelays.com: warm brown-grey rather than blue-black,
+ * square corners, thin borders, shadows offset without blur. Colour lives in blocks that have a
+ * fill and a border, not in letters — a phase, a warning and a locked pot are recognised by the
+ * shape they sit in, which survives being read on a phone in daylight.
  */
 
-:root {
-    --bg: #0f1115;
-    --panel: #161a21;
-    --panel-2: #1c212a;
-    --line: #262d38;
-    --text: #e6e9ef;
-    --muted: #8d96a5;
-    --gold: #e8c46a;
-    --green: #5fd08a;
-    --blue: #6aa9e8;
-    --red: #e8746a;
-    --violet: #b18ae8;
+/* Self-hosted: a CDN is a third request that fails inside Telegram and offline, and the fonts
+ * are the theme, not decoration. Space Mono ships no Cyrillic, so the stack falls through to the
+ * system monospace for Russian text — deliberate: the mono face is for numbers and addresses. */
 
-    --radius: 12px;
-    --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+@font-face {
+    font-family: 'Space Mono';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url('/fonts/space-mono-400-latin.woff2') format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+        U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+        U+FEFF, U+FFFD;
+}
+
+@font-face {
+    font-family: 'Space Mono';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url('/fonts/space-mono-400-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+        U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+        U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+    font-family: 'Space Mono';
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url('/fonts/space-mono-700-latin.woff2') format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+        U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+        U+FEFF, U+FFFD;
+}
+
+@font-face {
+    font-family: 'Space Mono';
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url('/fonts/space-mono-700-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+        U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+        U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+    font-family: 'Playfair Display';
+    font-style: normal;
+    font-weight: 500 700;
+    font-display: swap;
+    src: url('/fonts/playfair-display-latin.woff2') format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+        U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+        U+FEFF, U+FFFD;
+}
+
+@font-face {
+    font-family: 'Playfair Display';
+    font-style: normal;
+    font-weight: 500 700;
+    font-display: swap;
+    src: url('/fonts/playfair-display-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+        U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+        U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+    font-family: 'Playfair Display';
+    font-style: normal;
+    font-weight: 500 700;
+    font-display: swap;
+    src: url('/fonts/playfair-display-cyrillic.woff2') format('woff2');
+    unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+
+:root {
+    color-scheme: dark;
+
+    --bg: #1e1c1a;
+    --panel: #2a2826;
+    --panel-2: #3d3833;
+    --line: #5c554d;
+    --line-soft: #3d3833;
+    --text: #e8e4df;
+    --muted: #a39a90;
+    --title: #fdfbf7;
+    --accent: #6b8e78;
+
+    /* Accent blocks: a fill and a border always travel together, plus the text that reads on them. */
+    --green-bg: #2d3b2a;
+    --green-line: #4a6345;
+    --green-text: #a8d4a0;
+    --blue-bg: #2a363d;
+    --blue-line: #455a6b;
+    /* The reference names no text colour for the blue pair; this one is built to match the others. */
+    --blue-text: #a0c0d4;
+    --pink-bg: #3d2a34;
+    --pink-line: #6b4556;
+    --pink-text: #d4a0b8;
+    --yellow-bg: #3d392a;
+    --yellow-line: #6b6345;
+    --yellow-text: #d4cca0;
+    --danger-bg: #3d2a2a;
+    --danger-line: #8a4545;
+    --danger-text: #e8b4b4;
+
+    --radius: 0;
+    --shadow: 2px 2px 0 var(--line);
+    --shadow-lg: 4px 4px 0 rgb(92 85 77 / 0.5);
+
+    --mono: 'Space Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+    --serif: 'Playfair Display', Georgia, 'Times New Roman', serif;
     --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+    /* Telegram hands a mini app its own palette in these variables, and it is the light one of
+     * whatever client the player uses. The whole set is pinned to ours instead, so the app looks
+     * the same inside Telegram as it does in a browser, and so the mini-app work is layout only. */
+    --tg-theme-bg-color: var(--bg);
+    --tg-theme-secondary-bg-color: var(--panel);
+    --tg-theme-section-bg-color: var(--panel);
+    --tg-theme-header-bg-color: var(--bg);
+    --tg-theme-bottom-bar-bg-color: var(--panel);
+    --tg-theme-text-color: var(--text);
+    --tg-theme-section-header-text-color: var(--muted);
+    --tg-theme-subtitle-text-color: var(--muted);
+    --tg-theme-hint-color: var(--muted);
+    --tg-theme-link-color: var(--title);
+    --tg-theme-button-color: var(--accent);
+    --tg-theme-button-text-color: #16140f;
+    --tg-theme-accent-text-color: var(--accent);
+    --tg-theme-destructive-text-color: var(--danger-line);
+    --tg-theme-section-separator-color: var(--line-soft);
 }
 
 * {
@@ -38,16 +162,24 @@ body {
 }
 
 a {
-    color: var(--blue);
-    text-decoration: none;
+    color: var(--text);
+    text-decoration: underline;
+    text-decoration-color: var(--line);
+    text-underline-offset: 2px;
 }
 
 a:hover {
-    text-decoration: underline;
+    color: var(--title);
+    text-decoration-color: var(--accent);
 }
 
 button {
     font: inherit;
+}
+
+::selection {
+    background: var(--panel-2);
+    color: var(--title);
 }
 
 /* --- layout --- */
@@ -66,8 +198,7 @@ button {
     align-items: center;
     gap: 16px;
     padding: 12px 24px;
-    background: rgba(15, 17, 21, 0.9);
-    backdrop-filter: blur(8px);
+    background: var(--bg);
     border-bottom: 1px solid var(--line);
 }
 
@@ -75,14 +206,20 @@ button {
     display: flex;
     align-items: baseline;
     gap: 10px;
-    font-weight: 650;
-    letter-spacing: 0.02em;
-    color: var(--text);
+    font-family: var(--serif);
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: var(--title);
+    text-decoration: none;
 }
 
 .brand span {
+    font-family: var(--sans);
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 400;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
     color: var(--muted);
 }
 
@@ -94,35 +231,48 @@ button {
 
 .topbar nav a {
     color: var(--muted);
-    font-size: 14px;
+    font-size: 13px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    text-decoration: none;
+    padding-bottom: 2px;
+    border-bottom: 1px solid transparent;
+}
+
+.topbar nav a:hover {
+    color: var(--text);
 }
 
 .topbar nav a.active {
-    color: var(--text);
+    color: var(--title);
+    border-bottom-color: var(--accent);
 }
 
 .language-switch {
     display: inline-flex;
     padding: 2px;
     border: 1px solid var(--line);
-    border-radius: 8px;
     background: var(--panel);
 }
 
 .language-switch button {
     border: 0;
-    border-radius: 6px;
-    padding: 3px 7px;
+    padding: 3px 8px;
     background: transparent;
     color: var(--muted);
     cursor: pointer;
+    font-family: var(--mono);
     font-size: 11px;
-    font-weight: 650;
+    font-weight: 700;
+}
+
+.language-switch button:hover {
+    color: var(--text);
 }
 
 .language-switch button.active {
     background: var(--panel-2);
-    color: var(--text);
+    color: var(--title);
 }
 
 .spacer {
@@ -153,26 +303,29 @@ footer {
     background: var(--panel);
     border: 1px solid var(--line);
     border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
     padding: 20px;
 }
 
 .card + .card,
 .stack > * + * {
-    margin-top: 16px;
+    margin-top: 20px;
 }
 
 .card h2 {
     margin: 0 0 4px;
-    font-size: 16px;
+    font-family: var(--serif);
+    font-size: 19px;
     font-weight: 600;
+    color: var(--title);
 }
 
 .card h3 {
     margin: 0 0 12px;
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 12px;
+    font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--muted);
 }
 
@@ -209,6 +362,12 @@ footer {
     font-size: 13px;
 }
 
+/* A pool number inside a serif heading: mono, because it is an identifier, but sized to the line. */
+.mono.seqno {
+    font-size: 0.72em;
+    color: var(--muted);
+}
+
 .hint {
     color: var(--muted);
     font-size: 13px;
@@ -216,8 +375,17 @@ footer {
 }
 
 h1 {
-    font-size: 24px;
+    font-family: var(--serif);
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--title);
     margin: 0 0 6px;
+}
+
+h2 {
+    font-family: var(--serif);
+    color: var(--title);
 }
 
 .page-head {
@@ -232,19 +400,23 @@ h1 {
     justify-content: center;
     gap: 8px;
     padding: 9px 16px;
-    border-radius: 9px;
+    border-radius: var(--radius);
     border: 1px solid var(--line);
     background: var(--panel-2);
     color: var(--text);
+    text-decoration: none;
     cursor: pointer;
     transition:
-        border-color 0.15s,
-        background 0.15s,
-        opacity 0.15s;
+        background 0.12s,
+        color 0.12s,
+        box-shadow 0.12s,
+        transform 0.12s;
 }
 
 .btn:hover:not(:disabled) {
-    border-color: #3a4453;
+    background: var(--line);
+    color: var(--title);
+    text-decoration: none;
 }
 
 .btn:disabled {
@@ -253,14 +425,34 @@ h1 {
 }
 
 .btn.primary {
-    background: var(--gold);
-    border-color: var(--gold);
-    color: #221c0c;
-    font-weight: 600;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #16140f;
+    font-weight: 700;
+    box-shadow: var(--shadow);
+}
+
+.btn.primary:hover:not(:disabled) {
+    background: #7ba489;
+    border-color: #7ba489;
+    color: #16140f;
+}
+
+/* The press is the offset closing: no blur to fade, so the shadow has to go somewhere. */
+.btn.primary:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: none;
 }
 
 .btn.danger {
-    color: var(--red);
+    background: var(--danger-bg);
+    border-color: var(--danger-line);
+    color: var(--danger-text);
+}
+
+.btn.danger:hover:not(:disabled) {
+    background: var(--danger-line);
+    color: var(--title);
 }
 
 .btn.small {
@@ -276,9 +468,12 @@ label.field {
 
 label.field > span {
     display: block;
-    font-size: 13px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
     color: var(--muted);
-    margin-bottom: 5px;
+    margin-bottom: 6px;
 }
 
 input,
@@ -286,18 +481,34 @@ select,
 textarea {
     width: 100%;
     padding: 9px 11px;
-    border-radius: 9px;
+    border-radius: var(--radius);
     border: 1px solid var(--line);
-    background: var(--panel-2);
+    background: var(--bg);
     color: var(--text);
     font: inherit;
+}
+
+/* Digits and clocks only: these fields never hold Russian text, so the mono face always covers them. */
+input[type='number'],
+input[type='datetime-local'],
+input[type='date'] {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+}
+
+input::placeholder,
+textarea::placeholder {
+    color: var(--muted);
+    opacity: 0.7;
 }
 
 input:focus,
 select:focus,
 textarea:focus {
     outline: none;
-    border-color: #3f5878;
+    background: var(--panel-2);
+    border-color: var(--title);
+    color: var(--title);
 }
 
 textarea {
@@ -307,7 +518,7 @@ textarea {
 }
 
 .field-error {
-    color: var(--red);
+    color: var(--danger-text);
     font-size: 12.5px;
     margin-top: 5px;
 }
@@ -320,10 +531,10 @@ fieldset {
 
 fieldset legend {
     padding: 0;
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 12px;
+    font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--muted);
     margin-bottom: 12px;
 }
@@ -335,102 +546,147 @@ fieldset legend {
     align-items: center;
     gap: 6px;
     padding: 3px 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
+    border-radius: var(--radius);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
     text-transform: uppercase;
-    border: 1px solid currentColor;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    color: var(--text);
 }
 
 .badge::before {
     content: '';
     width: 6px;
     height: 6px;
-    border-radius: 50%;
     background: currentColor;
 }
 
 .badge.registration {
-    color: var(--blue);
+    background: var(--blue-bg);
+    border-color: var(--blue-line);
+    color: var(--blue-text);
 }
+
 .badge.running {
-    color: var(--green);
+    background: var(--green-bg);
+    border-color: var(--green-line);
+    color: var(--green-text);
 }
+
 .badge.awaiting_results {
-    color: var(--gold);
+    background: var(--yellow-bg);
+    border-color: var(--yellow-line);
+    color: var(--yellow-text);
 }
+
 .badge.quarantine {
-    color: var(--violet);
+    background: var(--pink-bg);
+    border-color: var(--pink-line);
+    color: var(--pink-text);
 }
+
+/* Terminal and paid out: the one filled block on the page, because it ends the story. */
 .badge.finalized {
-    color: var(--green);
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #16140f;
 }
+
 .badge.cancelled {
-    color: var(--muted);
+    background: var(--danger-bg);
+    border-color: var(--danger-line);
+    color: var(--danger-text);
 }
+
 .badge.uninitialized {
+    background: var(--line-soft);
+    border-color: var(--line);
     color: var(--muted);
 }
 
 /* --- figures --- */
 
 .figure {
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    border-radius: 10px;
+    background: var(--bg);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--radius);
     padding: 12px 14px;
 }
 
 .figure .label {
-    font-size: 12px;
+    font-size: 11px;
+    font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.1em;
     color: var(--muted);
 }
 
 .figure .value {
     font-family: var(--mono);
     font-size: 19px;
-    margin-top: 4px;
+    color: var(--title);
+    margin-top: 6px;
 }
 
-.figure .value.gold {
-    color: var(--gold);
+/* The pot is the number the page is about, so its block is the accent — not its digits. */
+.figure.accent {
+    background: var(--green-bg);
+    border-color: var(--green-line);
+}
+
+.figure.accent .label {
+    color: var(--green-text);
+}
+
+.figure.accent .hint {
+    color: var(--green-text);
+    opacity: 0.8;
 }
 
 /* --- notices --- */
 
 .notice {
-    border-radius: 10px;
+    border-radius: var(--radius);
     padding: 12px 14px;
     border: 1px solid var(--line);
-    background: var(--panel-2);
+    background: var(--panel);
     font-size: 14px;
 }
 
 .notice.warn {
-    border-color: #4a3f22;
-    background: #241f14;
-    color: #f0d79a;
+    border-color: var(--yellow-line);
+    background: var(--yellow-bg);
+    color: var(--yellow-text);
 }
 
 .notice.error {
-    border-color: #4a2723;
-    background: #241614;
-    color: #f0a79a;
+    border-color: var(--danger-line);
+    background: var(--danger-bg);
+    color: var(--danger-text);
 }
 
 .notice.ok {
-    border-color: #234a34;
-    background: #14241b;
-    color: #a6e8bf;
+    border-color: var(--green-line);
+    background: var(--green-bg);
+    color: var(--green-text);
 }
 
 .notice.locked {
-    border-color: #3b2b52;
-    background: #1d1730;
-    color: #d5c2f5;
+    border-color: var(--pink-line);
+    background: var(--pink-bg);
+    color: var(--pink-text);
+}
+
+.notice a {
+    color: inherit;
+    text-decoration-color: currentColor;
+}
+
+.notice strong {
+    color: var(--title);
 }
 
 /* --- table --- */
@@ -442,18 +698,18 @@ table {
 
 th {
     text-align: left;
-    font-size: 12px;
+    font-size: 11px;
     text-transform: uppercase;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.1em;
     color: var(--muted);
-    font-weight: 600;
+    font-weight: 700;
     padding: 0 10px 8px;
     border-bottom: 1px solid var(--line);
 }
 
 td {
     padding: 10px;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid var(--line-soft);
     font-size: 14px;
 }
 
@@ -465,10 +721,11 @@ td.num,
 th.num {
     text-align: right;
     font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
 }
 
 tr.you td {
-    background: rgba(232, 196, 106, 0.06);
+    background: var(--green-bg);
 }
 
 tr.disqualified td {
@@ -482,27 +739,32 @@ tr.disqualified td.points {
 .tag {
     display: inline-block;
     padding: 1px 7px;
-    border-radius: 999px;
+    border-radius: var(--radius);
+    font-family: var(--mono);
     font-size: 11px;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
+    background: var(--line-soft);
     border: 1px solid var(--line);
     color: var(--muted);
 }
 
 .tag.you {
-    color: var(--gold);
-    border-color: var(--gold);
+    background: var(--green-bg);
+    border-color: var(--green-line);
+    color: var(--green-text);
 }
 
 .tag.dq {
-    color: var(--red);
-    border-color: var(--red);
+    background: var(--danger-bg);
+    border-color: var(--danger-line);
+    color: var(--danger-text);
 }
 
 .tag.paid {
-    color: var(--green);
-    border-color: var(--green);
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #16140f;
 }
 
 /* --- toast --- */
@@ -519,11 +781,11 @@ tr.disqualified td.points {
 }
 
 .toast {
-    border-radius: 10px;
+    border-radius: var(--radius);
     padding: 12px 14px;
     border: 1px solid var(--line);
     background: var(--panel);
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    box-shadow: var(--shadow-lg);
     font-size: 14px;
     display: flex;
     gap: 10px;
@@ -531,21 +793,30 @@ tr.disqualified td.points {
 }
 
 .toast.error {
-    border-color: #4a2723;
+    border-color: var(--danger-line);
+    background: var(--danger-bg);
+    color: var(--danger-text);
 }
 
 .toast.ok {
-    border-color: #234a34;
+    border-color: var(--green-line);
+    background: var(--green-bg);
+    color: var(--green-text);
 }
 
 .toast button {
     background: none;
     border: none;
-    color: var(--muted);
+    color: inherit;
+    opacity: 0.7;
     cursor: pointer;
     padding: 0;
     line-height: 1;
     font-size: 16px;
+}
+
+.toast button:hover {
+    opacity: 1;
 }
 
 /* --- misc --- */
@@ -563,11 +834,14 @@ tr.disqualified td.points {
     color: var(--muted);
     cursor: pointer;
     padding: 0 4px;
-    font-size: 12px;
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
 }
 
 .copy:hover {
-    color: var(--text);
+    color: var(--title);
 }
 
 .countdown {
@@ -586,7 +860,7 @@ tr.disqualified td.points {
     align-items: center;
     gap: 12px;
     padding: 10px 0;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid var(--line-soft);
 }
 
 .pool-row:last-child {
@@ -596,20 +870,33 @@ tr.disqualified td.points {
 details summary {
     cursor: pointer;
     color: var(--muted);
-    font-size: 14px;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+}
+
+details summary:hover {
+    color: var(--text);
 }
 
 details[open] summary {
     margin-bottom: 12px;
 }
 
+code {
+    font-family: var(--mono);
+    font-size: 13px;
+    padding: 1px 4px;
+    background: var(--bg);
+    border: 1px solid var(--line-soft);
+}
+
 .spinner {
     display: inline-block;
     width: 13px;
     height: 13px;
-    border: 2px solid var(--line);
-    border-top-color: var(--gold);
-    border-radius: 50%;
+    border: 2px solid var(--line-soft);
+    border-top-color: var(--accent);
     animation: spin 0.7s linear infinite;
 }
 
@@ -633,5 +920,9 @@ details[open] summary {
     .topbar nav {
         gap: 10px;
         margin-left: 0;
+    }
+
+    h1 {
+        font-size: 24px;
     }
 }

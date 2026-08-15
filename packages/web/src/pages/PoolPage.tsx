@@ -99,7 +99,9 @@ function PoolScreen({ pool, now, reload }: { pool: PoolView; now: number; reload
         <div className="stack">
             <div className="page-head">
                 <div className="row">
-                    <h1 style={{ margin: 0 }}>{t('Pool', 'Пул')} #{pool.poolSeqno}</h1>
+                    <h1 style={{ margin: 0 }}>
+                        {t('Pool', 'Пул')} <span className="mono seqno">#{pool.poolSeqno}</span>
+                    </h1>
                     <StateBadge phase={phase} />
                     <div className="spacer" />
                     <button className="btn small" onClick={reload}>
@@ -120,7 +122,7 @@ function PoolScreen({ pool, now, reload }: { pool: PoolView; now: number; reload
                 <Figure
                     label={pool.state === PoolState.FINALIZED ? t('Final pot', 'Итоговый банк') : t('Pot', 'Банк')}
                     value={formatTokens(pool.state === PoolState.FINALIZED ? pool.finalPot : pool.pot)}
-                    gold
+                    accent
                     hint={
                         pool.sponsorDeposited > 0n
                             ? t(

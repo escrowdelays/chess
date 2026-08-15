@@ -28,17 +28,17 @@ export function Figure({
     label,
     value,
     hint,
-    gold,
+    accent,
 }: {
     label: string;
     value: ReactNode;
     hint?: ReactNode;
-    gold?: boolean;
+    accent?: boolean;
 }) {
     return (
-        <div className="figure">
+        <div className={`figure${accent ? ' accent' : ''}`}>
             <div className="label">{label}</div>
-            <div className={`value${gold ? ' gold' : ''}`}>{value}</div>
+            <div className="value">{value}</div>
             {hint ? <div className="hint">{hint}</div> : null}
         </div>
     );
